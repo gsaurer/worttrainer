@@ -439,6 +439,20 @@ practice. Missed renewals get 48 hours after the last paid period; scheduled
 cancellation ends access when the paid period or cancellation date ends,
 whichever comes first, without another grace period.
 
+For the production container, `scripts/setup-stripe.ps1` performs steps 1–4
+below. By default it reuses the Property Management billing key, read over SSH
+from that deployment, and never prints it. It creates the **Worttrainer**
+product and monthly Price (lookup key `worttrainer_monthly`) only when you pass
+`-MonthlyAmount`; otherwise it maps an existing Price. It reuses or creates the
+Customer Portal configuration, replaces the webhook destination, writes the
+values into `/etc/worttrainer.env` (with a backup), and restarts the service,
+rolling back if it does not become healthy. Rerunning it is safe.
+
+```powershell
+.\scripts\setup-stripe.ps1 -MonthlyAmount 4.90 -Currency eur -EnableBilling   # add -AllowLive for a live key
+.\scripts\setup-stripe.ps1 -PromptForKey -AllowLive -EnableBilling             # use another key
+```
+
 1. In Stripe, create a **Worttrainer** product with one fixed, positive monthly
    Price. Use a separate Price from Property Management even when using the same
    Stripe account and API key. Choose the currency, amount and tax treatment
