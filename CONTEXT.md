@@ -16,6 +16,13 @@ New tenants have a card-free 14-day trial followed by a 48-hour payment grace
 period. Practice access is separate from signing in, managing billing, and
 exporting account data.
 
+**Feature pack**:
+A named bundle of features that one billing tenant can subscribe to, like a
+Property Management plan pack. The pack ID and its features are defined in code;
+configured Stripe Prices only select a pack. The required **base pack** grants
+practice, covers the trial and is free for grandfathered accounts. Pack features
+are added to operator feature flags.
+
 **Account practice data**:
 A parent account's website language, practice-language preferences, word collection, practice attempts, and
 saved challenges, including recognized handwriting. It does not include sign-in credentials.

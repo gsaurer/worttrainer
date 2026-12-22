@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import Stripe from 'stripe'
 import { z } from 'zod'
 import type { BillingTenant } from '../shared/billing.js'
-import { billingAccess, type BillingState } from './billing-state.js'
+import { basePack, billingAccess, featurePacks, type BillingState, type BillingSubscription, type FeaturePackCatalog } from './billing-state.js'
 import { HttpError } from './errors.js'
 import type { FileStore } from './store.js'
 
@@ -10,7 +10,11 @@ const hour = 3_600_000
 const metadataKey = 'worttrainer_account_id'
 const idOf = (value: string | { id: string } | null) => typeof value === 'string' ? value : value?.id
 
-export function billingConfiguration(env: NodeJS.ProcessEnv) {
+/** The base pack keeps the original variable; other packs use WORTTRAINER_STRIPE_PRICE_ID_<PACK>. */
+export const priceVariable = (pack: string) =>
+  pack === basePack ? 'WORTTRAINER_STRIPE_PRICE_ID' : `WORTTRAINER_STRIPE_PRICE_ID_${pack.toUpperCase().replace(/-/g, '_')}`
+
+export function billingConfiguration(env: NodeJS.ProcessEnv, catalog: FeaturePackCatalog = featurePacks) {
   const config = z.object({
     BILLING_ENABLED: z.enum(['', 'true', 'false']).optional(),
     BILLING_ADMIN_ACCOUNT_IDS: z.string().optional(),
@@ -19,13 +23,23 @@ export function billingConfiguration(env: NodeJS.ProcessEnv) {
   if (config.BILLING_ENABLED !== 'true') return { adminIds }
   const secretKey = env.WORTTRAINER_STRIPE_SECRET_KEY || env.PMS_WORKSPACE_STRIPE_SECRET_KEY
   const webhookSecret = env.WORTTRAINER_STRIPE_WEBHOOK_SECRET
-  const price = env.WORTTRAINER_STRIPE_PRICE_ID
   const portal = env.WORTTRAINER_STRIPE_PORTAL_CONFIGURATION_ID
+  // Each pack lists its Checkout Price first, then earlier Prices that existing subscriptions still use.
+  const prices: Record<string, string[]> = {}
+  const known = new Set<string>()
+  for (const pack of Object.keys(catalog)) {
+    const ids = (env[priceVariable(pack)] ?? '').split(',').map(id => id.trim()).filter(Boolean)
+    for (const id of ids) {
+      if (!/^price_\w+$/.test(id) || known.has(id)) throw new Error(`${priceVariable(pack)} must list distinct Stripe Price IDs, each used by only one feature pack.`)
+      known.add(id)
+    }
+    if (ids.length) prices[pack] = ids
+  }
   if (!secretKey || !/^[sr]k_(?:test|live)_\w+$/.test(secretKey) || !webhookSecret || !/^whsec_\w+$/.test(webhookSecret) ||
-      !price || !/^price_\w+$/.test(price) || !portal || !/^bpc_\w+$/.test(portal)) {
+      !prices[basePack] || !portal || !/^bpc_\w+$/.test(portal)) {
     throw new Error('Worttrainer billing requires a Stripe API key, its own webhook signing secret, a monthly Price ID and a Customer Portal configuration ID.')
   }
-  return { adminIds, stripe: { secretKey, webhookSecret, price, portal, live: /^[sr]k_live_/.test(secretKey) } }
+  return { adminIds, stripe: { secretKey, webhookSecret, prices, portal, live: /^[sr]k_live_/.test(secretKey) } }
 }
 
 type StripeConfig = NonNullable<ReturnType<typeof billingConfiguration>['stripe']>
@@ -65,8 +79,17 @@ export class StripeBilling {
     return state
   }
 
-  checkout(id: string): Promise<string> {
+  /** Purchasable packs: those with a configured Checkout Price. */
+  packs(): string[] { return Object.keys(this.config.prices) }
+
+  configuredPrices(): Record<string, string[]> {
+    return Object.fromEntries(Object.entries(this.config.prices).map(([pack, prices]) => [pack, [...prices]]))
+  }
+
+  checkout(id: string, pack: string = basePack): Promise<string> {
     return this.locked(id, () => this.stripeRequest(async () => {
+      const priceId = this.config.prices[pack]?.[0]
+      if (!priceId) throw new HttpError(404, 'This feature pack is not available.')
       let state = this.state(id)
       let customer = state.customerId
       if (!customer) {
@@ -80,29 +103,37 @@ export class StripeBilling {
       }
 
       state = await this.reconcile(id, customer, state)
-      if (state.subscription?.renewable) throw new HttpError(409, 'This account already has a subscription. Manage it in Stripe.')
+      if (state.subscriptions?.some(sub => sub.renewable && sub.packs.includes(pack))) {
+        throw new HttpError(409, 'This account already has a subscription. Manage it in Stripe.')
+      }
       let attempt = state.checkout
       if (attempt?.sessionId) {
         const session = await this.stripe.checkout.sessions.retrieve(attempt.sessionId)
         if (idOf(session.customer) !== customer || session.livemode !== this.config.live) throw new Error('Unexpected Stripe Checkout session.')
-        if (session.status === 'open' && session.url) return session.url
+        const samePack = (attempt.pack ?? basePack) === pack
+        if (session.status === 'open' && session.url && samePack) return session.url
         if (session.status === 'complete') throw new HttpError(409, 'Stripe is still confirming your subscription. Please try again shortly.')
-        if (session.status !== 'expired') throw new Error('Unexpected Stripe Checkout session status.')
+        if (session.status === 'open') {
+          // One open Checkout per account: close the other pack's session before starting this one.
+          const expired = await this.stripe.checkout.sessions.expire(session.id)
+          if (expired.status !== 'expired') throw new HttpError(409, 'Stripe is still confirming your subscription. Please try again shortly.')
+        } else if (session.status !== 'expired') throw new Error('Unexpected Stripe Checkout session status.')
         attempt = undefined
       }
-      const price = await this.stripe.prices.retrieve(this.config.price)
+      const price = await this.stripe.prices.retrieve(priceId)
       if (!price.active || price.livemode !== this.config.live || price.billing_scheme !== 'per_unit' ||
           price.unit_amount === null || price.unit_amount <= 0 || price.custom_unit_amount ||
           price.recurring?.interval !== 'month' || price.recurring.interval_count !== 1 || price.recurring.usage_type !== 'licensed') {
         throw new HttpError(503, 'The monthly Worttrainer subscription is not configured correctly.')
       }
       const expiresAt = Math.floor((Date.now() + 2 * hour) / 1000) * 1000
-      if (attempt && !attempt.sessionId && attempt.expiresAt > Date.now() && attempt.expiresAt <= Date.now() + hour / 2) {
+      if (attempt && !attempt.sessionId && attempt.expiresAt > Date.now() &&
+          (attempt.expiresAt <= Date.now() + hour / 2 || (attempt.pack ?? basePack) !== pack)) {
         // An unconfirmed request may have created an open session. Do not start a second one.
         throw new HttpError(409, 'Stripe is still confirming your Checkout session. Please try again shortly.')
       }
       if (!attempt || attempt.expiresAt <= Date.now()) {
-        attempt = { key: randomUUID(), expiresAt }
+        attempt = { key: randomUUID(), expiresAt, pack }
         state = { ...state, checkout: attempt }
         await this.store.setBilling(id, state)
       }
@@ -124,7 +155,7 @@ export class StripeBilling {
   portal(id: string): Promise<string> {
     return this.locked(id, () => this.stripeRequest(async () => {
       const state = this.state(id)
-      if (!state.customerId || !state.subscription?.renewable) throw new HttpError(409, 'This account has no subscription to manage.')
+      if (!state.customerId || !state.subscriptions?.some(sub => sub.renewable)) throw new HttpError(409, 'This account has no subscription to manage.')
       const session = await this.stripe.billingPortal.sessions.create({
         customer: state.customerId, configuration: this.config.portal, return_url: `${this.origin}/billing`,
       })
@@ -188,61 +219,77 @@ export class StripeBilling {
 
   private async reconcile(id: string, customer: string, state: BillingState): Promise<BillingState> {
     // Read current Stripe state, not the webhook payload: events may arrive out of order.
-    let current: Stripe.Subscription | undefined
-    let latest: Stripe.Subscription | undefined
+    const packOf = new Map(Object.entries(this.config.prices).flatMap(([pack, ids]) => ids.map(price => [price, pack] as const)))
+    const packsOf = (sub: Stripe.Subscription) => {
+      if (sub.items.has_more || !sub.items.data.length) throw new Error('Unexpected items on Worttrainer subscription.')
+      return [...new Set(sub.items.data.map(item => {
+        const pack = packOf.get(item.price.id)
+        if (!pack || item.quantity !== 1) throw new Error('Unexpected price on Worttrainer subscription.')
+        return pack
+      }))].sort()
+    }
+    const found: Stripe.Subscription[] = []
     for await (const sub of this.stripe.subscriptions.list({ customer, status: 'all', expand: ['data.latest_invoice'] })) {
       if (sub.livemode !== this.config.live || idOf(sub.customer) !== customer || sub.metadata[metadataKey] !== id) {
         throw new Error('Unexpected subscription on Worttrainer Stripe customer.')
       }
-      if (renewable(sub)) {
-        if (current) throw new Error('Multiple active subscriptions on Worttrainer Stripe customer.')
-        current = sub
-      }
-      if (!latest || sub.created > latest.created) latest = sub
+      found.push(sub)
     }
-    const sub = current ?? latest
-    if (!sub && state.subscription) throw new Error('Stored Worttrainer subscription was not found in Stripe.')
-    let subscription = state.subscription
-    if (sub) {
-      const [item] = sub.items.data
-      if (sub.items.has_more || sub.items.data.length !== 1 || item.price.id !== this.config.price || item.quantity !== 1) {
-        throw new Error('Unexpected price on Worttrainer subscription.')
+    const stored = state.subscriptions ?? []
+    if (stored.some(sub => !found.some(candidate => candidate.id === sub.id))) throw new Error('Stored Worttrainer subscription was not found in Stripe.')
+    // Keep every renewable subscription, and the latest ended one for each pack no renewable subscription covers.
+    const kept = found.filter(renewable).map(sub => ({ sub, packs: packsOf(sub) }))
+    const covered = new Set(kept.flatMap(({ packs }) => packs))
+    for (const sub of found.filter(sub => !renewable(sub)).sort((a, b) => b.created - a.created)) {
+      const packs = packsOf(sub)
+      if (packs.some(pack => !covered.has(pack))) {
+        kept.push({ sub, packs })
+        for (const pack of packs) covered.add(pack)
       }
+    }
+    const subscriptions: BillingSubscription[] = []
+    for (const { sub, packs } of kept.sort((a, b) => a.sub.created - b.sub.created)) {
+      const items = sub.items.data
+      const itemIds = new Set(items.map(item => item.id))
+      const periodStart = Math.min(...items.map(item => item.current_period_start))
+      const periodEnd = Math.max(...items.map(item => item.current_period_end))
       const coveredThrough = (invoice: Stripe.Invoice) => {
         if (invoice.status !== 'paid' || !['subscription_create', 'subscription_cycle'].includes(invoice.billing_reason ?? '')) return 0
         return Math.max(0, ...invoice.lines.data.filter(line => {
           const details = line.parent?.subscription_item_details
-          return details?.subscription_item === item.id && !details.proration && line.period.end <= item.current_period_end
+          return !!details && itemIds.has(details.subscription_item ?? '') && !details.proration && line.period.end <= periodEnd
         }).map(line => line.period.end * 1000))
       }
-      let paidThrough = subscription?.id === sub.id ? subscription.paidThrough ?? 0 : 0
+      let paidThrough = stored.find(previous => previous.id === sub.id)?.paidThrough ?? 0
       if (typeof sub.latest_invoice === 'object' && sub.latest_invoice) paidThrough = Math.max(paidThrough, coveredThrough(sub.latest_invoice))
-      if (paidThrough < item.current_period_start * 1000 && item.current_period_start > sub.start_date) {
+      if (paidThrough < periodStart * 1000 && periodStart > sub.start_date) {
         for await (const invoice of this.stripe.invoices.list({ subscription: sub.id, status: 'paid' })) {
           paidThrough = Math.max(paidThrough, coveredThrough(invoice))
-          if (paidThrough >= item.current_period_start * 1000 || invoice.created * 1000 < Date.now() - 34 * 24 * hour) break
+          if (paidThrough >= periodStart * 1000 || invoice.created * 1000 < Date.now() - 34 * 24 * hour) break
         }
       }
-      const endsAt = sub.ended_at ?? sub.cancel_at ?? (sub.cancel_at_period_end ? item.current_period_end : undefined)
-      subscription = {
-        id: sub.id, renewable: renewable(sub),
+      const endsAt = sub.ended_at ?? sub.cancel_at ?? (sub.cancel_at_period_end ? periodEnd : undefined)
+      subscriptions.push({
+        id: sub.id, packs, renewable: renewable(sub),
         paidThrough: paidThrough || undefined,
         endsAt: sub.pause_collection || sub.status === 'paused' ? Date.now() : endsAt ? endsAt * 1000 : undefined,
-      }
+      })
     }
-    const checkout = subscription && subscription.id !== state.subscription?.id ? undefined : state.checkout
-    const next = { ...state, checkout, subscription, lastSyncedAt: Date.now() }
+    const pending = state.checkout?.pack ?? basePack
+    const started = subscriptions.some(sub => sub.packs.includes(pending) && !stored.some(previous => previous.id === sub.id))
+    const next: BillingState = { ...state, checkout: started ? undefined : state.checkout, lastSyncedAt: Date.now() }
+    if (subscriptions.length) next.subscriptions = subscriptions
+    else delete next.subscriptions
     await this.store.setBilling(id, next)
     return next
   }
 }
-
 export function billingTenants(store: FileStore, live?: boolean): BillingTenant[] {
   const dashboard = live === undefined ? undefined : `https://dashboard.stripe.com${live ? '' : '/test'}`
   return store.billingAccounts().map(({ id, email, createdAt, billing }) => ({
     id, email, createdAt, access: billingAccess(billing),
     ...(billing?.customerId && dashboard ? { stripeCustomerUrl: `${dashboard}/customers/${billing.customerId}` } : {}),
-    ...(billing?.subscription && dashboard ? { stripeSubscriptionUrl: `${dashboard}/subscriptions/${billing.subscription.id}` } : {}),
+    ...(billing?.subscriptions?.length && dashboard ? { stripeSubscriptionUrls: billing.subscriptions.map(sub => `${dashboard}/subscriptions/${sub.id}`) } : {}),
     ...(billing?.lastSyncedAt ? { lastSyncedAt: new Date(billing.lastSyncedAt).toISOString() } : {}),
   }))
 }

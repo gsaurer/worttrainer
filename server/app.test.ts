@@ -107,6 +107,27 @@ describe('real self-hosted authentication and JSON persistence', () => {
     await post('/api/signup', { email: 'PARENT@example.com', password }).expect(409)
   }, 15_000)
 
+  it('serves the feature and pack configuration only to administrators', async () => {
+    await writeFile(join(directory, 'store.feature-flags.json'), JSON.stringify({
+      flags: { 'document-check': { all: true, accounts: [accountId] } },
+    }))
+    const features = await FeatureFlags.open(join(directory, 'store.json'))
+    const server = createApp({ ...options(), features, billingAdminIds: new Set([accountId]) })
+    await request(server).get('/api/admin/configuration').expect(401)
+    const response = await request(server).get('/api/admin/configuration').set('Cookie', cookie)
+      .expect(200).expect('Cache-Control', 'no-store')
+    expect(response.body).toEqual({
+      features: [
+        { name: 'challenge-auto-check', enabledForAll: false, accountCount: 0, packs: [] },
+        { name: 'document-check', enabledForAll: true, accountCount: 1, packs: [] },
+        { name: 'practice', enabledForAll: false, accountCount: 0, packs: ['base'] },
+      ],
+      packs: [{ id: 'base', features: ['practice'], trial: true, grandfathered: true, prices: [] }],
+    })
+    const forbidden = createApp({ ...options(), billingAdminIds: new Set() })
+    await request(forbidden).get('/api/admin/configuration').set('Cookie', cookie).expect(403)
+  })
+
   it('validates passwords, persists sessions, and logs out only that session', async () => {
     await post('/api/login', { email: 'parent@example.com', password: 'incorrect' }, '').expect(401)
     await post('/api/login', { email: 'stranger@example.com', password }, '').expect(401)

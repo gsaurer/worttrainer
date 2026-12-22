@@ -4,6 +4,7 @@ import { z } from 'zod'
 
 const nameSchema = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/, 'Use lowercase letters, digits and hyphens, starting with a letter.')
 const accountSchema = z.uuid().transform(value => value.toLowerCase())
+export const knownFeatureSwitches = ['document-check', 'challenge-auto-check'] as const
 const flagSchema = z.object({
   all: z.boolean().default(false),
   accounts: z.array(accountSchema).max(1000).default([]),
@@ -70,5 +71,16 @@ export class FeatureFlags {
 
   forAccount(accountId: string): string[] {
     return Object.keys(this.flags).filter(name => this.enabled(name, accountId)).sort()
+  }
+
+  overview(known: readonly string[] = []) {
+    const names = new Set([...known, ...Object.keys(this.flags)])
+    return [...names].sort().map(name => {
+      const flag = this.flags[name]
+      return {
+      name,
+      enabledForAll: flag?.all ?? false,
+      accountCount: flag?.accounts.length ?? 0,
+    }})
   }
 }

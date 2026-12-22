@@ -12,7 +12,7 @@ import { checkSpelling } from './spelling.js'
 import { languagePreferencesSchema, websiteLanguageSchema } from './languages.js'
 import { wordResources } from './word-resources.js'
 import { pushSubscriptionSchema, reminderScheduleSchema, type ReminderService } from './reminders.js'
-import type { FeatureFlags } from './feature-flags.js'
+import { knownFeatureSwitches, type FeatureFlags } from './feature-flags.js'
 import { mcpHandler, mcpTokenPrefix, mcpTokenSchema } from './mcp.js'
 import { firstRunSchema, wordInputSchema } from './words.js'
 import { createOAuth } from './oauth.js'
@@ -20,7 +20,7 @@ import type { BuildInfo, ServiceStatus } from '../shared/status.js'
 import { loadBuildInfo } from './build-info.js'
 import { umamiSchema, type UmamiConfiguration } from '../shared/analytics.js'
 import { billingTenants, type StripeBilling } from './billing.js'
-import { billingAccess, requireBillingAccess } from './billing-state.js'
+import { billingAccess, featurePacks, packFeatures, packIdSchema, practiceFeature, requireBillingAccess } from './billing-state.js'
 
 export type AppOptions = {
   store: FileStore
@@ -171,7 +171,13 @@ export function createApp(options: AppOptions) {
     await oauth.disconnect(accountId(req), id)
     res.status(204).end()
   })
-  const featuresOf = (id: string) => options.features ? { features: options.features.forAccount(id) } : {}
+  /** Operator feature flags plus features granted by the account's feature packs. */
+  function featureEnabled(name: string, id: string) {
+    return !!options.features?.enabled(name, id) || packFeatures(store.billing(id)).includes(name)
+  }
+  const featuresOf = (id: string) => options.features || options.billing ? {
+    features: [...new Set([...options.features?.forAccount(id) ?? [], ...packFeatures(store.billing(id)).filter(name => name !== practiceFeature)])].sort(),
+  } : {}
   function authState(signedIn: string | null): AuthState {
     const account = signedIn ? store.account(signedIn) : null
     return {
@@ -179,7 +185,7 @@ export function createApp(options: AppOptions) {
       emailMigrationRequired: !!account && !('email' in account),
       email: signedIn && account && 'email' in account ? account.email : null,
       ...(signedIn ? { websiteLanguage: store.websiteLanguage(signedIn), onboardingRequired: store.onboardingRequired(signedIn), ...featuresOf(signedIn) } : {}),
-      ...(options.billing ? { billingOffered: true, ...(signedIn ? { billing: billingAccess(store.billing(signedIn)) } : {}) } : {}),
+      ...(options.billing ? { billingOffered: true, billingPacks: options.billing.packs(), ...(signedIn ? { billing: billingAccess(store.billing(signedIn)) } : {}) } : {}),
       ...(signedIn && options.billingAdminIds?.has(signedIn) ? { billingAdmin: true } : {}),
     }
   }
@@ -190,10 +196,37 @@ export function createApp(options: AppOptions) {
     if (!options.billingAdminIds?.has(accountId(req))) throw new HttpError(403, 'Administrator access is required.')
     res.json(options.billing?.tenants() ?? billingTenants(store))
   })
+  app.get('/api/admin/configuration', requireAuth, async (req, res) => {
+    if (!options.billingAdminIds?.has(accountId(req))) throw new HttpError(403, 'Administrator access is required.')
+    await options.features?.refresh()
+    const operatorFlags = Object.fromEntries((options.features?.overview(knownFeatureSwitches) ?? knownFeatureSwitches.map(name => ({
+      name, enabledForAll: false, accountCount: 0,
+    }))).map(flag => [flag.name, flag]))
+    const features = new Set([
+      ...Object.keys(operatorFlags),
+      ...Object.values(featurePacks).flatMap(pack => pack.features),
+    ])
+    res.setHeader('Cache-Control', 'no-store')
+    res.json({
+      features: [...features].sort().map(name => ({
+        name,
+        enabledForAll: operatorFlags[name]?.enabledForAll ?? false,
+        accountCount: operatorFlags[name]?.accountCount ?? 0,
+        packs: Object.entries(featurePacks).filter(([, pack]) => pack.features.includes(name)).map(([id]) => id),
+      })),
+      packs: Object.entries(featurePacks).map(([id, pack]) => ({
+        id,
+        features: [...pack.features],
+        trial: pack.trial === true,
+        grandfathered: pack.grandfathered === true,
+        prices: options.billing?.configuredPrices()[id] ?? [],
+      })),
+    })
+  })
   app.post('/api/billing/checkout', requireAuth, billingLimiter, async (req, res) => {
-    parse(z.strictObject({}), req.body)
+    const input = parse(z.strictObject({ pack: packIdSchema.optional() }), req.body)
     if (!options.billing) throw new HttpError(503, 'Stripe billing is not enabled.')
-    res.json({ url: await options.billing.checkout(accountId(req)) })
+    res.json({ url: await options.billing.checkout(accountId(req), input.pack) })
   })
   app.post('/api/billing/portal', requireAuth, billingLimiter, async (req, res) => {
     parse(z.strictObject({}), req.body)
@@ -340,7 +373,7 @@ export function createApp(options: AppOptions) {
     res.json(await store.mark(accountId(req), input.wordId, input.correct, input.attemptId))
   })
   app.get('/api/challenges', requirePractice, (req, res) => {
-    res.json({ challenges: store.challenges(accountId(req)), ocr: { enabled: !!options.ocr && !!options.features?.enabled('challenge-auto-check', accountId(req)), ...store.ocrUsage(), limit: options.ocr?.monthlyLimit ?? 450 } })
+    res.json({ challenges: store.challenges(accountId(req)), ocr: { enabled: !!options.ocr && featureEnabled(knownFeatureSwitches[1], accountId(req)), ...store.ocrUsage(), limit: options.ocr?.monthlyLimit ?? 450 } })
   })
   app.post('/api/challenges', requirePractice, async (req, res) => {
     const input = parse(z.object({ wordIds: z.array(z.uuid()).min(1).max(100, 'Use at most 100 words on one numbered sheet.') }).strict(), req.body)
@@ -367,7 +400,7 @@ export function createApp(options: AppOptions) {
     next(options.ocr ? undefined : new HttpError(503, 'Automatic photo reading needs an Azure Free/F0 endpoint and key. You can still review the sheet manually.'))
   }
   const documentAvailable: express.RequestHandler = (req, _res, next) => {
-    next(options.features?.enabled('document-check', accountId(req)) ? undefined : new HttpError(404, 'Document checking is not enabled for this account.'))
+    next(featureEnabled(knownFeatureSwitches[0], accountId(req)) ? undefined : new HttpError(404, 'Document checking is not enabled for this account.'))
   }
   app.post('/api/documents/photo', requirePractice, documentAvailable, photoAvailable, photoLimiter, express.raw({ type: ['image/jpeg', 'image/png'], limit: '4mb', inflate: false }), async (req, res) => {
     const language = parse(z.enum(['en', 'de']), req.query.language)
@@ -390,7 +423,7 @@ export function createApp(options: AppOptions) {
     res.json(await store.importDocumentWords(accountId(req), input.words, input.language))
   })
   const challengeAutoCheckAvailable: express.RequestHandler = (req, _res, next) => {
-    next(options.features?.enabled('challenge-auto-check', accountId(req)) ? undefined : new HttpError(404, 'Automatic challenge checking is not enabled for this account.'))
+    next(featureEnabled(knownFeatureSwitches[1], accountId(req)) ? undefined : new HttpError(404, 'Automatic challenge checking is not enabled for this account.'))
   }
   app.post('/api/challenges/:id/photo', requirePractice, challengeAutoCheckAvailable, photoAvailable, photoLimiter, express.raw({ type: ['image/jpeg', 'image/png'], limit: '4mb', inflate: false }), async (req, res) => {
     const id = parse(z.uuid(), req.params.id)

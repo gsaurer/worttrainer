@@ -43,12 +43,12 @@ beforeEach(() => {
 
 describe('public registration and private account state', () => {
   it('keeps practice hidden after billing expires and reopens it when the session reports payment', async () => {
-    vi.mocked(api.session).mockResolvedValue({ ...account, billing: { status: 'restricted', allowed: false, canManage: false } })
+    vi.mocked(api.session).mockResolvedValue({ ...account, billing: { status: 'restricted', allowed: false, canManage: false, packs: [] } })
     render(<App />)
     expect(await screen.findByRole('heading', { name: 'Access restricted' })).toBeVisible()
     expect(screen.getByRole('button', { name: 'Subscribe monthly in Stripe' })).toBeVisible()
     expect(api.words).not.toHaveBeenCalled()
-    vi.mocked(api.session).mockResolvedValue({ ...account, billing: { status: 'paid', allowed: true, canManage: true } })
+    vi.mocked(api.session).mockResolvedValue({ ...account, billing: { status: 'paid', allowed: true, canManage: true, packs: ['base'] } })
     fireEvent.focus(window)
     expect(await screen.findByRole('heading', { name: 'Start a challenge' })).toBeVisible()
   })
@@ -57,10 +57,16 @@ describe('public registration and private account state', () => {
     window.history.replaceState(null, '', '/admin')
     vi.mocked(api.session).mockResolvedValue({ ...account, billingAdmin: true })
     vi.spyOn(api, 'billingTenants').mockResolvedValue([
-      { id: 'existing', email: 'existing@example.test', access: { status: 'free', allowed: true, canManage: false } },
-      { id: 'expired', email: 'expired@example.test', access: { status: 'restricted', allowed: false, canManage: false } },
+      { id: 'existing', email: 'existing@example.test', access: { status: 'free', allowed: true, canManage: false, packs: ['base'] } },
+      { id: 'expired', email: 'expired@example.test', access: { status: 'restricted', allowed: false, canManage: false, packs: [] } },
     ])
+    vi.spyOn(api, 'billingConfiguration').mockResolvedValue({
+      features: [{ name: 'practice', enabledForAll: false, accountCount: 0, packs: ['base'] }],
+      packs: [{ id: 'base', features: ['practice'], trial: true, grandfathered: true, prices: ['price_words'] }],
+    })
     render(<App />)
+    expect(await screen.findByRole('heading', { name: 'Feature configuration' })).toBeVisible()
+    expect(screen.getByRole('row', { name: /price_words/ })).toBeVisible()
     expect(await screen.findByRole('table', { name: 'Tenant billing overview' })).toBeVisible()
     await userEvent.selectOptions(screen.getByLabelText('Payment status'), 'restricted')
     expect(screen.getByRole('rowheader', { name: /expired@example.test/ })).toBeVisible()

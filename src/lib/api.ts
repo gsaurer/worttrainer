@@ -3,7 +3,7 @@ import type { DocumentCheck, PracticeWordList, ResourceImport, WordResource } fr
 import type { DevicePushSubscription, ReminderSchedule, ReminderSettings } from '../../shared/reminders'
 import type { ConnectedAppsState, ConnectionRequest } from '../../shared/oauth'
 import { serviceStatusSchema, type ServiceStatus } from '../../shared/status'
-import type { BillingTenant } from '../../shared/billing'
+import type { AdminBillingOverview, BillingTenant } from '../../shared/billing'
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message) }
@@ -35,7 +35,8 @@ export const api = {
   status: async (signal?: AbortSignal) => serviceStatusSchema.parse(await readResponse<ServiceStatus>(await fetch('/api/status', { signal, cache: 'no-store', credentials: 'omit' }), false)),
   session: () => request<AuthState>('/session'),
   billingTenants: () => request<BillingTenant[]>('/admin/tenants', 'GET', undefined, true),
-  billingCheckout: () => request<{ url: string }>('/billing/checkout', 'POST', {}, true),
+  billingConfiguration: () => request<AdminBillingOverview>('/admin/configuration', 'GET', undefined, true),
+  billingCheckout: (pack?: string) => request<{ url: string }>('/billing/checkout', 'POST', pack ? { pack } : {}, true),
   billingPortal: () => request<{ url: string }>('/billing/portal', 'POST', {}, true),
   login: (email: string, password: string) => request<AuthState>('/login', 'POST', { email, password }),
   requestPasswordReset: (email: string) => request<{ message: string }>('/password-reset/request', 'POST', { email }),

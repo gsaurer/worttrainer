@@ -476,7 +476,7 @@ rolling back if it does not become healthy. Rerunning it is safe.
    | --- | --- |
    | `BILLING_ENABLED` | `true` enables trials for new registrations and Stripe billing |
    | `WORTTRAINER_STRIPE_SECRET_KEY` | Stripe secret or restricted API key; can be the same one as Property Management workspace billing. Falls back to `PMS_WORKSPACE_STRIPE_SECRET_KEY` if unset. |
-   | `WORTTRAINER_STRIPE_PRICE_ID` | Worttrainer monthly `price_…` ID |
+   | `WORTTRAINER_STRIPE_PRICE_ID` | Base pack monthly `price_…` ID (comma-separated list keeps older Prices; see [Feature packs](#feature-packs)) |
    | `WORTTRAINER_STRIPE_PORTAL_CONFIGURATION_ID` | Worttrainer `bpc_…` ID |
    | `WORTTRAINER_STRIPE_WEBHOOK_SECRET` | Worttrainer webhook's `whsec_…` signing secret |
    | `BILLING_ADMIN_ACCOUNT_IDS` | Comma-separated Worttrainer account UUIDs allowed to view `/admin`; works even while billing is off |
@@ -495,10 +495,46 @@ To grant admin access, use the `accountId` from a signed-in parent's data export
 for an account you control. Put that exact UUID in `BILLING_ADMIN_ACCOUNT_IDS`,
 then sign in and open **Admin portal** from the account menu (or `/admin`).
 The read-only overview shows accounts, payment status, deadlines, last Stripe
-sync, and links to Stripe. It does not expose credentials or practice data.
+sync, and links to Stripe. A configuration overview also lists operator feature
+switches, pack entitlements, and configured Stripe Price IDs. It does not expose
+credentials or practice data.
 Creation dates for older accounts may not be available. Stripe references and
 billing state are backed up with the login index; keep it and the account files
 together as usual.
+
+### Feature packs
+
+Paid capabilities are grouped into **feature packs**, like Property Management
+plan packs. The catalog lives in code (`featurePacks` in
+`server/billing-state.ts`). Each pack has a stable ID and lists the features it
+grants. Stripe Prices only select a pack, so changing a Price never changes what a
+pack includes.
+
+- `base` grants practice. It is required, covers the trial, and is granted free
+  to grandfathered accounts. Trial and grace rules apply per pack.
+- Pack features are added to the operator feature flags. A feature such as
+  `challenge-auto-check` is available when its flag is on **or** a paid pack
+  includes it. The server enforces this; the client only reads `features`.
+- Each pack has its own Price variable: `WORTTRAINER_STRIPE_PRICE_ID` for `base`
+  and `WORTTRAINER_STRIPE_PRICE_ID_<PACK>` for other packs (upper case, with `-`
+  replaced by `_`). A variable can hold comma-separated Price IDs. The first one
+  is used for new Checkouts, and the later ones stay recognized for existing
+  subscriptions. Use this to change prices without migrating subscribers. A
+  Price can belong to only one pack.
+- Each add-on is a separate monthly subscription. Only one Checkout can be open
+  at a time. A pack can be bought only after a Price is configured for it.
+  Signed-in sessions list purchasable packs in `billingPacks`, and
+  `POST /api/billing/checkout` accepts `{ "pack": "<id>" }`.
+- The admin overview shows each account's active packs and all its subscriptions.
+
+To add a pack:
+
+1. Add a catalog entry, e.g. `'photo-check': { features: ['challenge-auto-check'] }`.
+2. Deploy the code.
+3. Create its Price and configure it:
+   `.\scripts\setup-stripe.ps1 -Pack photo-check -ProductName 'Worttrainer Photo check' -MonthlyAmount 2`.
+
+The client does not yet offer add-on purchases.
 
 ## Configuration
 

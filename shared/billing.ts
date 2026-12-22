@@ -7,6 +7,8 @@ export type BillingAccess = {
   accessEndsAt?: string
   nextBillingAt?: string
   canManage: boolean
+  /** Feature packs the account currently has. */
+  packs: string[]
 }
 
 export type BillingTenant = {
@@ -15,6 +17,26 @@ export type BillingTenant = {
   createdAt?: string
   access: BillingAccess
   stripeCustomerUrl?: string
-  stripeSubscriptionUrl?: string
+  stripeSubscriptionUrls?: string[]
   lastSyncedAt?: string
+}
+
+export type AdminFeatureOverview = {
+  name: string
+  enabledForAll: boolean
+  accountCount: number
+  packs: string[]
+}
+
+export type AdminPackOverview = {
+  id: string
+  features: string[]
+  trial: boolean
+  grandfathered: boolean
+  prices: string[]
+}
+
+export type AdminBillingOverview = {
+  features: AdminFeatureOverview[]
+  packs: AdminPackOverview[]
 }

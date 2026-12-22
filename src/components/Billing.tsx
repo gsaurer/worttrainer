@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { BillingAccess, BillingTenant, PaymentStatus } from '../../shared/billing'
+import type { AdminBillingOverview, BillingAccess, BillingTenant, PaymentStatus } from '../../shared/billing'
 import { useI18n } from '../i18n/context'
 import type { Message } from '../i18n/messages'
 import { api } from '../lib/api'
@@ -65,13 +65,16 @@ export function BillingPage({ access, admin, signOut }: { access?: BillingAccess
 export function AdminBillingPage({ admin }: { admin: boolean }) {
   const { t, date, message } = useI18n()
   const [tenants, setTenants] = useState<BillingTenant[] | null>(null)
+  const [configuration, setConfiguration] = useState<AdminBillingOverview | null>(null)
   const [error, setError] = useState('')
   const [filter, setFilter] = useState('all')
 
   useEffect(() => {
     if (!admin) return
     let active = true
-    void api.billingTenants().then(rows => { if (active) setTenants(rows) })
+    void Promise.all([api.billingTenants(), api.billingConfiguration()]).then(([rows, config]) => {
+      if (active) { setTenants(rows); setConfiguration(config) }
+    })
       .catch(error => { if (active) setError(errorMessage(error)) })
     return () => { active = false }
   }, [admin])
@@ -83,7 +86,35 @@ export function AdminBillingPage({ admin }: { admin: boolean }) {
       <h1>{t('Admin portal')}</h1>
       {!admin ? <p className="error" role="alert">{t('Administrator access is required.')}</p>
         : error ? <p className="error" role="alert">{message(error)}</p>
-          : !rows ? <p role="status">{t('Loading tenants…')}</p> : <>
+          : !rows || !configuration ? <p role="status">{t('Loading tenants…')}</p> : <>
+            <section className="word-panel billing-panel">
+              <h2>{t('Feature configuration')}</h2>
+              <h3>{t('Feature switches')}</h3>
+              <div className="overview-table billing-table" tabIndex={0} role="region" aria-label={t('Feature switches')}>
+                <table>
+                  <thead><tr>{(['Feature', 'Enabled for all', 'Account overrides', 'Included in packs'] as const).map(title => <th key={title} scope="col">{t(title)}</th>)}</tr></thead>
+                  <tbody>{configuration.features.map(feature => <tr key={feature.name}>
+                    <th scope="row">{feature.name}</th>
+                    <td>{t(feature.enabledForAll ? 'Yes' : 'No')}</td>
+                    <td>{feature.accountCount}</td>
+                    <td>{feature.packs.join(', ') || '—'}</td>
+                  </tr>)}</tbody>
+                </table>
+              </div>
+              <h3>{t('Pack definitions and Stripe Prices')}</h3>
+              <div className="overview-table billing-table" tabIndex={0} role="region" aria-label={t('Pack definitions and Stripe Prices')}>
+                <table>
+                  <thead><tr>{(['Pack', 'Features', 'Trial', 'Free for existing accounts', 'Stripe Prices'] as const).map(title => <th key={title} scope="col">{t(title)}</th>)}</tr></thead>
+                  <tbody>{configuration.packs.map(pack => <tr key={pack.id}>
+                    <th scope="row">{pack.id}</th>
+                    <td>{pack.features.join(', ')}</td>
+                    <td>{t(pack.trial ? 'Yes' : 'No')}</td>
+                    <td>{t(pack.grandfathered ? 'Yes' : 'No')}</td>
+                    <td>{pack.prices.join(', ') || '—'}</td>
+                  </tr>)}</tbody>
+                </table>
+              </div>
+            </section>
             <label>{t('Payment status')}{' '}<select value={filter} onChange={event => setFilter(event.target.value)}>
               <option value="all">{t('All payment statuses')}</option>
               {Object.entries(statuses).map(([key, label]) => <option key={key} value={key}>{t(label)}</option>)}
@@ -91,19 +122,20 @@ export function AdminBillingPage({ admin }: { admin: boolean }) {
             <div className="overview-table billing-table" tabIndex={0} role="region" aria-label={t('Tenant billing overview')}>
               <table>
                 <caption>{t('Tenant billing overview')}</caption>
-                <thead><tr>{(['Tenant', 'Created', 'Payment status', 'Trial ends', 'Access ends', 'Next billing', 'Last Stripe sync', 'Stripe'] as const).map(title => <th key={title} scope="col">{t(title)}</th>)}</tr></thead>
+                <thead><tr>{(['Tenant', 'Created', 'Payment status', 'Feature packs', 'Trial ends', 'Access ends', 'Next billing', 'Last Stripe sync', 'Stripe'] as const).map(title => <th key={title} scope="col">{t(title)}</th>)}</tr></thead>
                 <tbody>{rows.length ? rows.map(tenant => <tr key={tenant.id}>
                   <th scope="row">{tenant.email ?? t('Legacy account')}<small>{tenant.id}</small></th>
                   <td>{displayDate(tenant.createdAt)}</td>
                   <td>{t(statuses[tenant.access.status])}</td>
+                  <td>{tenant.access.packs.join(', ') || '—'}</td>
                   <td>{displayDate(tenant.access.trialEndsAt)}</td>
                   <td>{displayDate(tenant.access.accessEndsAt)}</td>
                   <td>{displayDate(tenant.access.status === 'paid' ? tenant.access.nextBillingAt : undefined)}</td>
                   <td>{displayDate(tenant.lastSyncedAt)}</td>
                   <td>{tenant.stripeCustomerUrl && <a href={tenant.stripeCustomerUrl} target="_blank" rel="noreferrer">{t('Customer')}</a>}
-                    {tenant.stripeSubscriptionUrl && <a href={tenant.stripeSubscriptionUrl} target="_blank" rel="noreferrer">{t('Subscription')}</a>}
+                    {tenant.stripeSubscriptionUrls?.map(url => <a key={url} href={url} target="_blank" rel="noreferrer">{t('Subscription')}</a>)}
                     {!tenant.stripeCustomerUrl && '—'}</td>
-                </tr>) : <tr><td colSpan={8}>{t('No matching tenants.')}</td></tr>}</tbody>
+                </tr>) : <tr><td colSpan={9}>{t('No matching tenants.')}</td></tr>}</tbody>
               </table>
             </div>
           </>}

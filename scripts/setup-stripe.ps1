@@ -4,9 +4,10 @@ Connect Worttrainer subscription billing in production to Stripe (sandbox or liv
 .DESCRIPTION
 Uses the Property Management billing key by default (read over SSH from its deployment and never
 printed), or prompts for a key with -PromptForKey. Then:
-  1. maps the monthly plan to the active Price with lookup key worttrainer_monthly (or -PriceId);
-     with -MonthlyAmount it creates the "Worttrainer" Product and Price when none exists yet.
-     Existing prices are never changed,
+  1. maps the feature pack (-Pack, default base) to the active Price with lookup key
+     worttrainer_monthly (base) or worttrainer_<pack>_monthly (or -PriceId); with -MonthlyAmount it
+     creates the pack's Product and Price when none exists yet. Existing prices are never changed;
+     the pack's previous Price IDs stay configured after the new one for existing subscriptions,
   2. reuses or creates the Worttrainer Customer Portal configuration,
   3. (re)creates the webhook endpoint and obtains its signing secret,
   4. writes the key, signing secret and IDs into /etc/worttrainer.env inside the container over SSH
@@ -18,9 +19,13 @@ Rerunning is safe. Existing accounts stay free; only accounts created after enab
 .\scripts\setup-stripe.ps1 -AllowLive -MonthlyAmount 4.90 -EnableBilling
 .EXAMPLE
 .\scripts\setup-stripe.ps1 -PromptForKey -PriceId price_...
+.EXAMPLE
+.\scripts\setup-stripe.ps1 -Pack photo-check -ProductName 'Worttrainer Photo check' -MonthlyAmount 2
 #>
 [CmdletBinding()]
 param(
+    [ValidatePattern('^[a-z][a-z0-9-]{0,31}$')][string]$Pack = 'base',
+    [string]$ProductName,
     [string]$PriceId,
     [decimal]$MonthlyAmount,
     [ValidatePattern('^[a-z]{3}$')][string]$Currency = 'eur',
@@ -38,7 +43,10 @@ Set-StrictMode -Version Latest
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 # Matches the API version pinned by the installed stripe SDK.
 $StripeApiVersion = '2026-08-26.dahlia'
-$LookupKey = 'worttrainer_monthly'
+$LookupKey = if ($Pack -eq 'base') { 'worttrainer_monthly' } else { "worttrainer_$($Pack)_monthly" }
+# Must match priceVariable in server/billing.ts.
+$PriceVariable = if ($Pack -eq 'base') { 'WORTTRAINER_STRIPE_PRICE_ID' } else { 'WORTTRAINER_STRIPE_PRICE_ID_' + $Pack.ToUpperInvariant().Replace('-', '_') }
+if (-not $ProductName) { $ProductName = if ($Pack -eq 'base') { 'Worttrainer' } else { "Worttrainer $Pack" } }
 $Tag = 'subscription-billing'
 $WebhookEvents = @('checkout.session.completed', 'invoice.paid', 'invoice.payment_failed',
     'customer.subscription.created', 'customer.subscription.updated', 'customer.subscription.deleted',
@@ -95,6 +103,12 @@ function Invoke-Stripe {
     }
 }
 
+function Get-Pack($Object) {
+    $Property = $Object.metadata.PSObject.Properties['worttrainer_pack']
+    if ($Property) { return [string]$Property.Value }
+    return 'base'
+}
+
 function Test-Tagged($Object) {
     $Property = $Object.metadata.PSObject.Properties['worttrainer']
     return $Property -and $Property.Value -eq $Tag
@@ -113,16 +127,16 @@ if ($PriceId) {
             throw "No active Stripe price with lookup key $LookupKey. Pass -MonthlyAmount to create the Worttrainer product and monthly price, or -PriceId to use an existing one."
         }
         $Cents = [int][Math]::Round($MonthlyAmount * 100, [MidpointRounding]::AwayFromZero)
-        $Product = @((Invoke-Stripe GET 'products' @('active', 'true', 'limit', '100')).data | Where-Object { Test-Tagged $_ }) | Select-Object -First 1
+        $Product = @((Invoke-Stripe GET 'products' @('active', 'true', 'limit', '100')).data | Where-Object { (Test-Tagged $_) -and (Get-Pack $_) -eq $Pack }) | Select-Object -First 1
         if (-not $Product) {
-            $Product = Invoke-Stripe POST 'products' @('name', 'Worttrainer', 'description', 'Worttrainer monthly subscription',
-                'metadata[worttrainer]', $Tag) -IdempotencyKey "worttrainer-product-$Mode"
-            Write-Host "Created product $($Product.id) (Worttrainer)"
+            $Product = Invoke-Stripe POST 'products' @('name', $ProductName, 'description', "$ProductName monthly subscription",
+                'metadata[worttrainer]', $Tag, 'metadata[worttrainer_pack]', $Pack) -IdempotencyKey "worttrainer-product-$Mode-$Pack"
+            Write-Host "Created product $($Product.id) ($ProductName)"
         } else { Write-Host "Reusing product $($Product.id) ($($Product.name))" }
         $Price = Invoke-Stripe POST 'prices' @('product', $Product.id, 'currency', $Currency.ToLowerInvariant(), 'unit_amount', $Cents,
             'recurring[interval]', 'month', 'recurring[interval_count]', '1', 'recurring[usage_type]', 'licensed',
-            'lookup_key', $LookupKey, 'nickname', 'Worttrainer monthly', 'metadata[worttrainer]', $Tag) `
-            -IdempotencyKey "worttrainer-price-$Mode-$Currency-$Cents"
+            'lookup_key', $LookupKey, 'nickname', "$ProductName monthly", 'metadata[worttrainer]', $Tag, 'metadata[worttrainer_pack]', $Pack) `
+            -IdempotencyKey "worttrainer-price-$Mode-$Pack-$Currency-$Cents"
         Write-Host ("Created monthly price {0}: {1:N2} {2}" -f $Price.id, $MonthlyAmount, $Currency.ToUpperInvariant())
     }
 }
@@ -130,7 +144,7 @@ if (-not $Price.active -or $Price.type -ne 'recurring' -or $Price.recurring.inte
     $Price.recurring.usage_type -ne 'licensed' -or $Price.billing_scheme -ne 'per_unit' -or -not $Price.unit_amount -or [bool]$Price.livemode -ne $Live) {
     throw "Price $($Price.id) must be an active, licensed, per-unit, fixed monthly $Mode-mode price."
 }
-Write-Host ("Monthly plan maps to {0} ({1:N2} {2})" -f $Price.id, ($Price.unit_amount / 100), ([string]$Price.currency).ToUpperInvariant())
+Write-Host ("Feature pack $Pack maps to {0} ({1:N2} {2})" -f $Price.id, ($Price.unit_amount / 100), ([string]$Price.currency).ToUpperInvariant())
 
 $Portal = @((Invoke-Stripe GET 'billing_portal/configurations' @('active', 'true', 'limit', '100')).data | Where-Object { Test-Tagged $_ }) | Select-Object -First 1
 if (-not $Portal) {
@@ -157,19 +171,21 @@ Write-Host "Created webhook endpoint $($Webhook.id) -> $WebhookUrl"
 $Set = [ordered]@{
     WORTTRAINER_STRIPE_SECRET_KEY = $SecretKey
     WORTTRAINER_STRIPE_WEBHOOK_SECRET = $Webhook.secret
-    WORTTRAINER_STRIPE_PRICE_ID = $Price.id
     WORTTRAINER_STRIPE_PORTAL_CONFIGURATION_ID = $Portal.id
 }
 if ($EnableBilling) { $Set.BILLING_ENABLED = 'true' }
-$Payload = @{ set = $Set } | ConvertTo-Json -Compress
+$Payload = @{ set = $Set; prepend = @{ $PriceVariable = $Price.id } } | ConvertTo-Json -Compress
 
 # Runs inside the container; reads the new values from stdin so secrets never appear in a command line.
 $Updater = @'
 const fs = require('fs'), { execFileSync } = require('child_process')
 const file = '/etc/worttrainer.env'
-const { set } = JSON.parse(fs.readFileSync(0, 'utf8'))
-for (const [k, v] of Object.entries(set)) if (!/^[A-Z_]+$/.test(k) || /[\r\n]/.test(v)) throw new Error('Invalid setting ' + k)
+const { set, prepend = {} } = JSON.parse(fs.readFileSync(0, 'utf8'))
 const original = fs.readFileSync(file, 'utf8'), stat = fs.statSync(file)
+const current = name => { const m = original.match(new RegExp('^' + name + '=(.*)$', 'm')); return m ? m[1].trim() : '' }
+// A pack's new Price goes first (used for Checkout); earlier Prices stay recognized for existing subscriptions.
+for (const [k, v] of Object.entries(prepend)) set[k] = [v, ...current(k).split(',').map(id => id.trim()).filter(id => id && id !== v)].join(',')
+for (const [k, v] of Object.entries(set)) if (!/^[A-Z_]+$/.test(k) || /[\r\n]/.test(v)) throw new Error('Invalid setting ' + k)
 const write = (path, text) => { fs.writeFileSync(path + '.tmp', text, { mode: stat.mode & 0o777 }); fs.chownSync(path + '.tmp', stat.uid, stat.gid); fs.chmodSync(path + '.tmp', stat.mode & 0o777); fs.renameSync(path + '.tmp', path) }
 const backup = file + '.bak-' + new Date().toISOString().replace(/\D/g, '').slice(0, 14)
 fs.copyFileSync(file, backup); fs.chmodSync(backup, 0o600)

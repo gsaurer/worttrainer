@@ -61,6 +61,8 @@ export type AuthState = {
   features?: string[]
   onboardingRequired?: boolean
   billingOffered?: boolean
+  /** Feature packs that can be bought with Stripe Checkout. */
+  billingPacks?: string[]
   billing?: BillingAccess
   billingAdmin?: boolean
 }
