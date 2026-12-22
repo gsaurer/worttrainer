@@ -6,8 +6,9 @@ import { ArrowIcon, Brand } from './Icons'
 import { useI18n } from '../i18n/context'
 import { VisitorLanguage } from '../i18n/I18n'
 
-export function Auth({ emailMigrationRequired = false, resetToken, onRecoveryExit, onAuthenticated }: {
+export function Auth({ emailMigrationRequired = false, billingOffered = false, resetToken, onRecoveryExit, onAuthenticated }: {
   emailMigrationRequired?: boolean
+  billingOffered?: boolean
   resetToken?: string
   onRecoveryExit?: () => void
   onAuthenticated: (state: AuthState) => void
@@ -71,6 +72,7 @@ export function Auth({ emailMigrationRequired = false, resetToken, onRecoveryExi
         {!emailMigrationRequired && <div className="segmented" aria-label={t('Account access')}><button type="button" aria-pressed={!signup} className={!signup ? 'selected' : ''} disabled={busy} onClick={() => changeMode('signin')}>{t('Sign in')}</button><button type="button" aria-pressed={signup} className={signup ? 'selected' : ''} disabled={busy} onClick={() => changeMode('signup')}>{t('Create account')}</button></div>}
         <h2 id="signin-title">{t(signup ? 'A home for your words.' : 'Welcome back, grown-up.')}</h2>
         <p>{t(signup ? 'Create an account with your email and a password. Your words and practice history are private to your account and sync across your devices. No invitation or setup code needed.' : 'Sign in to your account. Your private word collection is right where you left it.')}</p>
+        {signup && billingOffered && <p className="notice">{t('Try Worttrainer free for 14 days. After that, you have two days to subscribe to keep practicing. No card is required to start.')}</p>}
         {emailMigrationRequired && <div className="setup-notice"><strong>{t('Use your parent email from now on.')}</strong><p>{t('Enter the email you want to use and your existing password. This replaces the old username without changing your words or progress. Other devices will need to sign in again.')}</p></div>}
         <form onSubmit={submit}>
           <label htmlFor="email">{t('Parent email')}</label>

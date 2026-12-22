@@ -6,6 +6,7 @@ import { z } from 'zod'
 import type { DevicePushSubscription, ReminderSchedule, ReminderSettings } from '../shared/reminders.js'
 import { HttpError } from './errors.js'
 import { writeJson, type FileStore } from './store.js'
+import { billingAccess } from './billing-state.js'
 
 export const reminderScheduleSchema = z.object({
   time: z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, 'Choose a valid reminder time.'),
@@ -157,6 +158,7 @@ export class ReminderService {
     const push = this.push
     if (!push) return
     for (const account of this.state.accounts) {
+      if (!billingAccess(this.store.billing(account.accountId), now.getTime()).allowed) continue
       const completed = [...this.store.challenges(account.accountId).map(challenge => challenge.writtenAt), account.lastCompletedAt]
       for (const device of account.devices) {
         const window = reminderWindow(account, completed, device.lastSentDay, now)

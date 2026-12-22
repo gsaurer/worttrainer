@@ -427,6 +427,65 @@ and uses its own schema version. The existing authenticated export button/API
 still provides the familiar analysis download. Neither format is a supported
 import or a replacement for a complete server backup.
 
+## Subscription billing and admin
+
+Billing is off by default. Accounts already registered when it is enabled keep
+free access permanently. New accounts get a 14-day trial, then 48 hours to pay.
+No card is required at signup and no one is charged automatically at trial
+expiry. Parents can subscribe before or after expiry in **Account → Billing**.
+Once the deadline passes, practice (including connected MCP apps) pauses, but
+sign-in, billing, and data export still work. Stripe-confirmed payment restores
+practice. Missed renewals get 48 hours after the last paid period; scheduled
+cancellation ends access when the paid period or cancellation date ends,
+whichever comes first, without another grace period.
+
+1. In Stripe, create a **Worttrainer** product with one fixed, positive monthly
+   Price. Use a separate Price from Property Management even when using the same
+   Stripe account and API key. Choose the currency, amount and tax treatment
+   before taking live payments.
+2. Set up a Worttrainer Customer Portal configuration for invoices, payment
+   method updates, and cancellation at period end. Keep plan and quantity
+   changes disabled. Configure Stripe's failed-payment retries not to cancel
+   subscriptions before the 48-hour renewal grace period.
+3. Add a Stripe webhook destination at
+   `https://<worttrainer-host>/api/billing/stripe/webhook` in the same Stripe
+   account and mode. Subscribe to `checkout.session.completed`, `invoice.paid`,
+   `invoice.payment_failed`, and `customer.subscription.created`, `updated`,
+   `deleted`, `paused`, and `resumed` (each with the `customer.subscription.`
+   prefix). Use the signing secret for **this destination**, not Property
+   Management's signing secret. Worttrainer ignores events for Stripe customers
+   it does not own and periodically reconciles managed customers if a delivery
+   is missed (every hour, with retries on the next 15-minute tick).
+4. Configure the **server** environment:
+
+   | Variable | Value |
+   | --- | --- |
+   | `BILLING_ENABLED` | `true` enables trials for new registrations and Stripe billing |
+   | `WORTTRAINER_STRIPE_SECRET_KEY` | Stripe secret or restricted API key; can be the same one as Property Management workspace billing. Falls back to `PMS_WORKSPACE_STRIPE_SECRET_KEY` if unset. |
+   | `WORTTRAINER_STRIPE_PRICE_ID` | Worttrainer monthly `price_…` ID |
+   | `WORTTRAINER_STRIPE_PORTAL_CONFIGURATION_ID` | Worttrainer `bpc_…` ID |
+   | `WORTTRAINER_STRIPE_WEBHOOK_SECRET` | Worttrainer webhook's `whsec_…` signing secret |
+   | `BILLING_ADMIN_ACCOUNT_IDS` | Comma-separated Worttrainer account UUIDs allowed to view `/admin`; works even while billing is off |
+   | `APP_ORIGIN` | Exact public origin used for Checkout and portal returns |
+
+   Keep API and signing secrets in the deployment secret store or private server
+   environment, not in client variables or source control. Restart the backend
+   to apply these settings. Test Checkout, Stripe webhook delivery, renewals,
+   failed payments and cancellation with a separate test data store before
+   enabling live billing. Do not copy test billing state into live data or
+   change the Stripe account, mode, or Price in use on an existing store while
+   taking subscriptions. Billing cannot be disabled on a store with billing
+   accounts.
+
+To grant admin access, use the `accountId` from a signed-in parent's data export
+for an account you control. Put that exact UUID in `BILLING_ADMIN_ACCOUNT_IDS`,
+then sign in and open **Admin portal** from the account menu (or `/admin`).
+The read-only overview shows accounts, payment status, deadlines, last Stripe
+sync, and links to Stripe. It does not expose credentials or practice data.
+Creation dates for older accounts may not be available. Stripe references and
+billing state are backed up with the login index; keep it and the account files
+together as usual.
+
 ## Configuration
 
 | Variable | Development default | Container / production |

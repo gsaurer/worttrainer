@@ -19,6 +19,8 @@ import { createOAuth } from './oauth.js'
 import type { BuildInfo, ServiceStatus } from '../shared/status.js'
 import { loadBuildInfo } from './build-info.js'
 import { umamiSchema, type UmamiConfiguration } from '../shared/analytics.js'
+import { billingTenants, type StripeBilling } from './billing.js'
+import { billingAccess, requireBillingAccess } from './billing-state.js'
 
 export type AppOptions = {
   store: FileStore
@@ -31,6 +33,8 @@ export type AppOptions = {
   features?: FeatureFlags
   build?: BuildInfo
   umami?: UmamiConfiguration
+  billing?: StripeBilling
+  billingAdminIds?: ReadonlySet<string>
   sendPasswordReset?: (message: { to: string; url: string; language: 'de' | 'en' }) => Promise<void>
 }
 
@@ -78,6 +82,13 @@ export function createApp(options: AppOptions) {
   const oauth = createOAuth(store, options.origin)
   app.all('/api/mcp', mcpHandler(store, options.origin, oauth))
   app.use('/api/oauth', oauth.protocol)
+  app.post('/api/billing/stripe/webhook', express.raw({ type: 'application/json', limit: '1mb', inflate: false }), async (req, res) => {
+    if (!options.billing) throw new HttpError(404, 'Stripe billing is not enabled.')
+    const signature = req.get('stripe-signature')
+    if (!signature || !Buffer.isBuffer(req.body)) throw new HttpError(400, 'A signed Stripe webhook is required.')
+    await options.billing.webhook(req.body, signature)
+    res.status(204).end()
+  })
   const resourceMetadata = {
     resource: `${options.origin}/api/mcp`, authorization_servers: [options.origin],
     scopes_supported: ['words:read', 'words:write'], bearer_methods_supported: ['header'],
@@ -137,6 +148,11 @@ export function createApp(options: AppOptions) {
   const requireAuth: express.RequestHandler = (req, _res, next) => {
     next(authenticated(req) ? undefined : new HttpError(401, 'Please sign in to your parent account.'))
   }
+  const requirePractice: express.RequestHandler = (req, _res, next) => {
+    requireBillingAccess(store.billing(accountId(req)))
+    next()
+  }
+  const billingLimiter = rateLimit({ windowMs: 60_000, limit: 10, standardHeaders: 'draft-8', legacyHeaders: false, keyGenerator: req => accountId(req), message: { error: 'Too many billing requests. Please try again in a minute.' } })
   function setCookie(res: Response, token: string, maxAge = maxAgeSeconds) {
     res.setHeader('Set-Cookie', `${cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${options.secureCookie ? '; Secure' : ''}`)
   }
@@ -144,8 +160,8 @@ export function createApp(options: AppOptions) {
     const token = randomBytes(32).toString('base64url')
     return { token, stored: { tokenHash: digest(token), accountId, expiresAt: Date.now() + maxAgeSeconds * 1000 } }
   }
-  app.get('/api/oauth/request', requireAuth, (req, res) => { res.json(oauth.details(req.query.id, accountId(req))) })
-  app.post('/api/oauth/consent', requireAuth, async (req, res) => {
+  app.get('/api/oauth/request', requirePractice, (req, res) => { res.json(oauth.details(req.query.id, accountId(req))) })
+  app.post('/api/oauth/consent', requirePractice, async (req, res) => {
     const input = parse(z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{43}$/), approve: z.boolean() }).strict(), req.body)
     res.json(await oauth.decide(input.id, input.approve, accountId(req)))
   })
@@ -156,19 +172,34 @@ export function createApp(options: AppOptions) {
     res.status(204).end()
   })
   const featuresOf = (id: string) => options.features ? { features: options.features.forAccount(id) } : {}
-  function authState(req: Request): AuthState {
-    const signedIn = authenticated(req)
+  function authState(signedIn: string | null): AuthState {
     const account = signedIn ? store.account(signedIn) : null
     return {
       authenticated: !!signedIn,
       emailMigrationRequired: !!account && !('email' in account),
       email: signedIn && account && 'email' in account ? account.email : null,
       ...(signedIn ? { websiteLanguage: store.websiteLanguage(signedIn), onboardingRequired: store.onboardingRequired(signedIn), ...featuresOf(signedIn) } : {}),
+      ...(options.billing ? { billingOffered: true, ...(signedIn ? { billing: billingAccess(store.billing(signedIn)) } : {}) } : {}),
+      ...(signedIn && options.billingAdminIds?.has(signedIn) ? { billingAdmin: true } : {}),
     }
   }
 
   app.get('/api/health', (_req, res) => { res.json({ ok: true }) })
-  app.get('/api/session', (req, res) => { res.json(authState(req)) })
+  app.get('/api/session', (req, res) => { res.json(authState(authenticated(req))) })
+  app.get('/api/admin/tenants', requireAuth, (req, res) => {
+    if (!options.billingAdminIds?.has(accountId(req))) throw new HttpError(403, 'Administrator access is required.')
+    res.json(options.billing?.tenants() ?? billingTenants(store))
+  })
+  app.post('/api/billing/checkout', requireAuth, billingLimiter, async (req, res) => {
+    parse(z.strictObject({}), req.body)
+    if (!options.billing) throw new HttpError(503, 'Stripe billing is not enabled.')
+    res.json({ url: await options.billing.checkout(accountId(req)) })
+  })
+  app.post('/api/billing/portal', requireAuth, billingLimiter, async (req, res) => {
+    parse(z.strictObject({}), req.body)
+    if (!options.billing) throw new HttpError(503, 'Stripe billing is not enabled.')
+    res.json({ url: await options.billing.portal(accountId(req)) })
+  })
   app.get('/api/export', requireAuth, (req, res) => {
     const data = store.exportData(accountId(req))
     res.setHeader('Content-Disposition', `attachment; filename="worttrainer-${data.exportedAt.slice(0, 10)}.json"`)
@@ -181,9 +212,9 @@ export function createApp(options: AppOptions) {
     const input = parse(z.object({ email: parentEmailSchema, password, websiteLanguage: websiteLanguageSchema.default('en') }).strict(), req.body)
     const account = { email: input.email, ...await withPasswordWork(() => hashPassword(input.password)) }
     const session = newSession()
-    await store.register(account, session.stored, input.websiteLanguage)
+    await store.register(account, session.stored, input.websiteLanguage, !!options.billing)
     setCookie(res, session.token)
-    res.status(201).json({ authenticated: true, emailMigrationRequired: false, email: account.email, websiteLanguage: input.websiteLanguage, onboardingRequired: true, ...featuresOf(session.stored.accountId) } satisfies AuthState)
+    res.status(201).json(authState(session.stored.accountId))
   })
   app.post('/api/login', authLimiter, async (req, res) => {
     const input = parse(z.object({ email: parentEmailSchema, password: z.string().min(1).max(128) }).strict(), req.body)
@@ -195,7 +226,7 @@ export function createApp(options: AppOptions) {
     if ('email' in record.account) await store.addSession(session.stored, record.account.passwordHash)
     else await store.migrateEmail(input.email, session.stored, record.account.passwordHash)
     setCookie(res, session.token)
-    res.json({ authenticated: true, emailMigrationRequired: false, email: input.email, websiteLanguage: store.websiteLanguage(record.id), onboardingRequired: store.onboardingRequired(record.id), ...featuresOf(record.id) } satisfies AuthState)
+    res.json(authState(record.id))
   })
   app.post('/api/logout', async (req, res) => {
     const token = sessionToken(req)
@@ -232,7 +263,7 @@ export function createApp(options: AppOptions) {
     setCookie(res, '', 0)
     res.status(204).end()
   })
-  app.post('/api/mcp/token', requireAuth, authLimiter, async (req, res) => {
+  app.post('/api/mcp/token', requirePractice, authLimiter, async (req, res) => {
     parse(z.object({}).strict(), req.body)
     const owner = accountId(req)
     const token = mcpTokenPrefix + randomBytes(32).toString('base64url')
@@ -259,15 +290,15 @@ export function createApp(options: AppOptions) {
     res.status(204).end()
   })
 
-  app.get('/api/languages', requireAuth, (req, res) => { res.json(store.languagePreferences(accountId(req))) })
-  app.post('/api/onboarding', requireAuth, async (req, res) => {
+  app.get('/api/languages', requirePractice, (req, res) => { res.json(store.languagePreferences(accountId(req))) })
+  app.post('/api/onboarding', requirePractice, async (req, res) => {
     res.json(await store.completeFirstRun(accountId(req), parse(firstRunSchema, req.body)))
   })
   app.get('/api/reminders', requireAuth, (req, res) => {
     const device = parse(z.string().regex(/^[a-f0-9]{64}$/).optional(), req.query.device)
     res.json(options.reminders?.settings(accountId(req), device) ?? { time: '17:00', timeZone: 'UTC', enabled: false, deviceEnabled: false, configured: false, publicKey: null })
   })
-  app.post('/api/reminders', requireAuth, async (req, res) => {
+  app.post('/api/reminders', requirePractice, async (req, res) => {
     const input = parse(reminderScheduleSchema.extend({ subscription: pushSubscriptionSchema }).strict(), req.body)
     if (!options.reminders) throw new HttpError(503, 'Daily reminders are not configured on this server.')
     res.json(await options.reminders.configure(accountId(req), input))
@@ -281,13 +312,13 @@ export function createApp(options: AppOptions) {
     const input = parse(z.object({ websiteLanguage: websiteLanguageSchema }).strict(), req.body)
     res.json({ websiteLanguage: await store.setWebsiteLanguage(accountId(req), input.websiteLanguage) })
   })
-  app.post('/api/languages', requireAuth, async (req, res) => {
+  app.post('/api/languages', requirePractice, async (req, res) => {
     res.json(await store.setLanguagePreferences(accountId(req), parse(languagePreferencesSchema, req.body)))
   })
-  app.get('/api/words', requireAuth, (req, res) => { res.json(store.words(accountId(req))) })
-  app.get('/api/word-lists', requireAuth, (req, res) => { res.json(store.practiceWordLists(accountId(req))) })
-  app.get('/api/word-resources', requireAuth, (_req, res) => { res.json(wordResources) })
-  app.post('/api/word-resources/import', requireAuth, async (req, res) => {
+  app.get('/api/words', requirePractice, (req, res) => { res.json(store.words(accountId(req))) })
+  app.get('/api/word-lists', requirePractice, (req, res) => { res.json(store.practiceWordLists(accountId(req))) })
+  app.get('/api/word-resources', requirePractice, (_req, res) => { res.json(wordResources) })
+  app.post('/api/word-resources/import', requirePractice, async (req, res) => {
     const input = parse(z.object({
       resourceId: z.string().min(1).max(80),
       sectionIds: z.array(z.string().min(1).max(80)).min(1).max(100),
@@ -295,27 +326,27 @@ export function createApp(options: AppOptions) {
     }).strict(), req.body)
     res.json(await store.importWordResource(accountId(req), input.resourceId, input.sectionIds, input.enableLanguage))
   })
-  app.post('/api/words', requireAuth, async (req, res) => {
+  app.post('/api/words', requirePractice, async (req, res) => {
     const input = parse(wordInputSchema, req.body)
     res.status(201).json(await store.addWord(accountId(req), input.text, input.language))
   })
-  app.delete('/api/words/:id', requireAuth, async (req, res) => {
+  app.delete('/api/words/:id', requirePractice, async (req, res) => {
     const id = parse(z.uuid(), req.params.id)
     await store.deleteWord(accountId(req), id)
     res.status(204).end()
   })
-  app.post('/api/practice', requireAuth, async (req, res) => {
+  app.post('/api/practice', requirePractice, async (req, res) => {
     const input = parse(z.object({ wordId: z.uuid(), correct: z.boolean(), attemptId: z.uuid() }).strict(), req.body)
     res.json(await store.mark(accountId(req), input.wordId, input.correct, input.attemptId))
   })
-  app.get('/api/challenges', requireAuth, (req, res) => {
+  app.get('/api/challenges', requirePractice, (req, res) => {
     res.json({ challenges: store.challenges(accountId(req)), ocr: { enabled: !!options.ocr && !!options.features?.enabled('challenge-auto-check', accountId(req)), ...store.ocrUsage(), limit: options.ocr?.monthlyLimit ?? 450 } })
   })
-  app.post('/api/challenges', requireAuth, async (req, res) => {
+  app.post('/api/challenges', requirePractice, async (req, res) => {
     const input = parse(z.object({ wordIds: z.array(z.uuid()).min(1).max(100, 'Use at most 100 words on one numbered sheet.') }).strict(), req.body)
     res.status(201).json(await store.createChallenge(accountId(req), input.wordIds))
   })
-  app.post('/api/challenges/:id/advance', requireAuth, async (req, res) => {
+  app.post('/api/challenges/:id/advance', requirePractice, async (req, res) => {
     const id = parse(z.uuid(), req.params.id)
     const input = parse(z.object({
       nextIndex: z.number().int().min(0).max(100),
@@ -338,7 +369,7 @@ export function createApp(options: AppOptions) {
   const documentAvailable: express.RequestHandler = (req, _res, next) => {
     next(options.features?.enabled('document-check', accountId(req)) ? undefined : new HttpError(404, 'Document checking is not enabled for this account.'))
   }
-  app.post('/api/documents/photo', requireAuth, documentAvailable, photoAvailable, photoLimiter, express.raw({ type: ['image/jpeg', 'image/png'], limit: '4mb', inflate: false }), async (req, res) => {
+  app.post('/api/documents/photo', requirePractice, documentAvailable, photoAvailable, photoLimiter, express.raw({ type: ['image/jpeg', 'image/png'], limit: '4mb', inflate: false }), async (req, res) => {
     const language = parse(z.enum(['en', 'de']), req.query.language)
     if (!store.languagePreferences(accountId(req)).enabled.includes(language)) throw new HttpError(409, 'This language is disabled. Enable it in Languages before checking a document.')
     if (photoReading) throw new HttpError(429, 'Another photo is being read. Please wait and try again.')
@@ -351,7 +382,7 @@ export function createApp(options: AppOptions) {
       res.json(await checkSpelling(text, language))
     } finally { photoReading = false }
   })
-  app.post('/api/documents/words', requireAuth, documentAvailable, async (req, res) => {
+  app.post('/api/documents/words', requirePractice, documentAvailable, async (req, res) => {
     const input = parse(z.object({
       language: z.enum(['en', 'de']),
       words: z.array(z.string().refine(value => validateWord(value) === null, 'Enter a word with 1–80 characters and no line breaks or control characters.').transform(value => value.trim().normalize('NFC'))).min(1).max(40),
@@ -361,7 +392,7 @@ export function createApp(options: AppOptions) {
   const challengeAutoCheckAvailable: express.RequestHandler = (req, _res, next) => {
     next(options.features?.enabled('challenge-auto-check', accountId(req)) ? undefined : new HttpError(404, 'Automatic challenge checking is not enabled for this account.'))
   }
-  app.post('/api/challenges/:id/photo', requireAuth, challengeAutoCheckAvailable, photoAvailable, photoLimiter, express.raw({ type: ['image/jpeg', 'image/png'], limit: '4mb', inflate: false }), async (req, res) => {
+  app.post('/api/challenges/:id/photo', requirePractice, challengeAutoCheckAvailable, photoAvailable, photoLimiter, express.raw({ type: ['image/jpeg', 'image/png'], limit: '4mb', inflate: false }), async (req, res) => {
     const id = parse(z.uuid(), req.params.id)
     const owner = accountId(req)
     const challenge = store.challenge(owner, id)
@@ -377,7 +408,7 @@ export function createApp(options: AppOptions) {
       res.json(await store.saveRecognition(owner, id, recognition, { dataUrl: `data:image/jpeg;base64,${image.toString('base64')}`, uploadedAt, evaluatedAt: new Date().toISOString() }))
     } finally { photoReading = false }
   })
-  app.post('/api/challenges/:id/review', requireAuth, async (req, res) => {
+  app.post('/api/challenges/:id/review', requirePractice, async (req, res) => {
     const id = parse(z.uuid(), req.params.id)
     const input = parse(z.object({
       results: z.array(z.boolean()).min(1).max(100),
@@ -385,7 +416,7 @@ export function createApp(options: AppOptions) {
     }).strict(), req.body)
     res.json(await store.reviewChallenge(accountId(req), id, input.results, input.check))
   })
-  app.delete('/api/challenges/:id', requireAuth, async (req, res) => {
+  app.delete('/api/challenges/:id', requirePractice, async (req, res) => {
     const owner = accountId(req)
     const id = parse(z.uuid(), req.params.id)
     const input = parse(z.object({ removePractice: z.boolean().default(false) }).strict().default({ removePractice: false }), req.body)
@@ -396,6 +427,7 @@ export function createApp(options: AppOptions) {
   app.use('/api', (_req, _res, next) => { next(new HttpError(404, 'Unknown API endpoint.')) })
   if (options.production) {
     app.use(express.static(resolve('dist'), { index: 'index.html', setHeaders: res => { res.setHeader('Cache-Control', 'no-cache') } }))
+    app.get(['/admin', '/billing'], (_req, res) => { res.sendFile(resolve('dist', 'index.html'), { maxAge: 0 }) })
   }
   const handleError: ErrorRequestHandler = (error: unknown, _req, res, _next) => {
     if (error instanceof HttpError) { res.status(error.status).json({ error: error.message }); return }

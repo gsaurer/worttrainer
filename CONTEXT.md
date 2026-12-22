@@ -9,6 +9,13 @@ An adult's sign-in identity and the owner of a private word collection and its
 practice history. Separate registrations do not share collections.
 _Avoid_: Shared installation account, family membership
 
+**Billing tenant**:
+One parent account. A subscription pays for that account only, not for other
+registrations. Accounts registered before billing is enabled are permanently free.
+New tenants have a card-free 14-day trial followed by a 48-hour payment grace
+period. Practice access is separate from signing in, managing billing, and
+exporting account data.
+
 **Account practice data**:
 A parent account's website language, practice-language preferences, word collection, practice attempts, and
 saved challenges, including recognized handwriting. It does not include sign-in credentials.

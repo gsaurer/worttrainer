@@ -1,4 +1,5 @@
 import type { Language, LanguagePreferences } from './languages.js'
+import type { BillingAccess } from './billing.js'
 export type { Language, LanguagePreferences } from './languages.js'
 export type Category = 'new' | 'plus' | 'minus'
 export type WebsiteLanguage = 'de' | 'en'
@@ -59,6 +60,9 @@ export type AuthState = {
   websiteLanguage?: WebsiteLanguage
   features?: string[]
   onboardingRequired?: boolean
+  billingOffered?: boolean
+  billing?: BillingAccess
+  billingAdmin?: boolean
 }
 
 export type PhotoRecognition = {

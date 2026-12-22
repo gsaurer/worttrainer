@@ -3,6 +3,7 @@ import type { DocumentCheck, PracticeWordList, ResourceImport, WordResource } fr
 import type { DevicePushSubscription, ReminderSchedule, ReminderSettings } from '../../shared/reminders'
 import type { ConnectedAppsState, ConnectionRequest } from '../../shared/oauth'
 import { serviceStatusSchema, type ServiceStatus } from '../../shared/status'
+import type { BillingTenant } from '../../shared/billing'
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message) }
@@ -24,6 +25,7 @@ async function readResponse<T>(response: Response, protectedRequest: boolean): P
   if (!response.ok) {
     const error: { error?: string } = await response.json()
     if (response.status === 401 && protectedRequest) window.dispatchEvent(new Event('auth-expired'))
+    if (response.status === 402 && protectedRequest) window.dispatchEvent(new Event('billing-restricted'))
     throw new ApiError(response.status, error.error ?? `Request failed (${response.status}).`)
   }
   return response.status === 204 ? undefined as T : response.json() as Promise<T>
@@ -32,6 +34,9 @@ async function readResponse<T>(response: Response, protectedRequest: boolean): P
 export const api = {
   status: async (signal?: AbortSignal) => serviceStatusSchema.parse(await readResponse<ServiceStatus>(await fetch('/api/status', { signal, cache: 'no-store', credentials: 'omit' }), false)),
   session: () => request<AuthState>('/session'),
+  billingTenants: () => request<BillingTenant[]>('/admin/tenants', 'GET', undefined, true),
+  billingCheckout: () => request<{ url: string }>('/billing/checkout', 'POST', {}, true),
+  billingPortal: () => request<{ url: string }>('/billing/portal', 'POST', {}, true),
   login: (email: string, password: string) => request<AuthState>('/login', 'POST', { email, password }),
   requestPasswordReset: (email: string) => request<{ message: string }>('/password-reset/request', 'POST', { email }),
   resetPassword: (token: string, newPassword: string) => request<void>('/password-reset/complete', 'POST', { token, newPassword }),

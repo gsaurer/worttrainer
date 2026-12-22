@@ -42,6 +42,31 @@ beforeEach(() => {
 })
 
 describe('public registration and private account state', () => {
+  it('keeps practice hidden after billing expires and reopens it when the session reports payment', async () => {
+    vi.mocked(api.session).mockResolvedValue({ ...account, billing: { status: 'restricted', allowed: false, canManage: false } })
+    render(<App />)
+    expect(await screen.findByRole('heading', { name: 'Access restricted' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Subscribe monthly in Stripe' })).toBeVisible()
+    expect(api.words).not.toHaveBeenCalled()
+    vi.mocked(api.session).mockResolvedValue({ ...account, billing: { status: 'paid', allowed: true, canManage: true } })
+    fireEvent.focus(window)
+    expect(await screen.findByRole('heading', { name: 'Start a challenge' })).toBeVisible()
+  })
+
+  it('shows the admin tenant overview with a payment-status filter', async () => {
+    window.history.replaceState(null, '', '/admin')
+    vi.mocked(api.session).mockResolvedValue({ ...account, billingAdmin: true })
+    vi.spyOn(api, 'billingTenants').mockResolvedValue([
+      { id: 'existing', email: 'existing@example.test', access: { status: 'free', allowed: true, canManage: false } },
+      { id: 'expired', email: 'expired@example.test', access: { status: 'restricted', allowed: false, canManage: false } },
+    ])
+    render(<App />)
+    expect(await screen.findByRole('table', { name: 'Tenant billing overview' })).toBeVisible()
+    await userEvent.selectOptions(screen.getByLabelText('Payment status'), 'restricted')
+    expect(screen.getByRole('rowheader', { name: /expired@example.test/ })).toBeVisible()
+    expect(screen.queryByRole('rowheader', { name: /existing@example.test/ })).not.toBeInTheDocument()
+  })
+
   it('offers email password recovery without attempting sign-in and preserves the email after an error', async () => {
     const user = userEvent.setup()
     const reset = vi.spyOn(api, 'requestPasswordReset').mockRejectedValueOnce(new Error('Password reset emails are not configured. Contact the server operator.')).mockResolvedValue({ message: 'If an account exists for that email, a password reset link will be sent.' })

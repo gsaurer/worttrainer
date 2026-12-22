@@ -196,8 +196,8 @@ describe('one private practice file per account', () => {
     const index = await json(file)
     expect(index.version).toBe(3)
     expect(index.accounts).toEqual([
-      { id: first, account: { email: 'first@example.test', ...credentials } },
-      { id: second, account: { email: 'second@example.test', ...credentials } },
+      { id: first, account: { email: 'first@example.test', ...credentials }, createdAt: expect.any(String) },
+      { id: second, account: { email: 'second@example.test', ...credentials }, createdAt: expect.any(String) },
     ])
     const text = await readFile(practiceFile(first), 'utf8')
     const data = JSON.parse(text)

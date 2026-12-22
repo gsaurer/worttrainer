@@ -73,8 +73,14 @@ form .button { margin-top: 24px; }
 .account-toggle svg:last-child { width: 16px; height: 16px; }
 .account-panel { position: absolute; z-index: 20; top: calc(100% + 8px); right: 0; width: 280px; max-width: calc(100vw - 32px); padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: #fffef9; box-shadow: 0 8px 24px #263e3418; }
 .account-identity { overflow-wrap: anywhere; padding: 12px; margin: 0 0 4px; border-bottom: 1px solid var(--line); font-size: .8rem; color: var(--muted); }
-.account-panel button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 12px; text-align: left; border: 0; border-radius: 4px; background: transparent; font-size: .85rem; }
-.account-panel button:hover { background: #edf0e4; }
+.account-panel :is(button, a) { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 12px; text-align: left; border: 0; border-radius: 4px; background: transparent; font-size: .85rem; }
+.account-panel :is(button, a):hover { background: #edf0e4; }
+.billing-panel { padding: 18px; margin-block: 16px; }
+.billing-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
+.billing-table { padding-inline: 0; margin-top: 16px; }
+.billing-table :is(th, td) { text-align: left; }
+.billing-table :is(small, a) { display: block; }
+.billing-table small { overflow-wrap: anywhere; min-width: 13ch; }
 .main-nav { display: flex; gap: 32px; align-items: center; border-bottom: 1px solid var(--line); height: 62px; }
 .main-nav button { align-self: stretch; background: none; border: 0; border-bottom: 2px solid transparent; padding: 0; font-size: .8rem; font-weight: 600; color: var(--muted); }
 .main-nav button[aria-current] { border-bottom-color: var(--green); color: var(--green); }

@@ -14,6 +14,7 @@ import { challengeRecordSchema, firstRunSchema } from './words.js'
 import type { FirstRunInput } from '../shared/model.js'
 import type { NavigationTiming, PhotoRecognition, Challenge, ChallengeCheckInput, ChallengePhoto, AddedWordList, PracticeWordList, PracticeAttempt } from '../shared/model.js'
 import { oauthStateSchema, type OAuthState } from './oauth.js'
+import { billingStateSchema, trialBilling, type BillingState } from './billing-state.js'
 
 export const parentEmailSchema = z.string().trim().toLowerCase().email('Enter a valid parent email address.').max(254)
 const credentialsSchema = z.object({
@@ -75,7 +76,8 @@ const legacyStoreSchema = z.object({
     context.addIssue({ code: 'custom', message: 'Unowned stored data.' })
   }
 })
-const accountDataSchema = z.object({ id: z.uuid(), account: accountSchema, onboardingRequired: z.boolean().optional(), websiteLanguage: websiteLanguageSchema.default('en'), languagePreferences: languagePreferencesSchema.default(initialLanguagePreferences), ...collectionShape }).strict().superRefine(validateCollection)
+const identitySchema = z.strictObject({ id: z.uuid(), account: accountSchema, createdAt: z.iso.datetime().optional(), billing: billingStateSchema.optional() })
+const accountDataSchema = identitySchema.extend({ onboardingRequired: z.boolean().optional(), websiteLanguage: websiteLanguageSchema.default('en'), languagePreferences: languagePreferencesSchema.default(initialLanguagePreferences), ...collectionShape }).strict().superRefine(validateCollection)
 function validateOwnership(data: { accounts: { id: string; account: Account }[]; sessions: StoredSession[]; passwordResets?: { accountId: string; tokenHash: string }[] }, context: z.RefinementCtx) {
   const ids = new Set(data.accounts.map(account => account.id))
   const emails = data.accounts.flatMap(item => 'email' in item.account ? [item.account.email] : [])
@@ -97,7 +99,7 @@ const stateSchema = z.object({
 const oldStoreSchema = stateSchema.safeExtend({ version: z.literal(2) })
 const indexSchema = z.object({
   version: z.literal(3),
-  accounts: z.array(z.object({ id: z.uuid(), account: accountSchema }).strict()),
+  accounts: z.array(identitySchema),
   sessions: z.array(sessionSchema), ocrUsage: usageSchema,
   oauth: oauthStateSchema.default({ clients: [], grants: [] }),
   passwordResets: passwordResetsSchema,
@@ -147,7 +149,7 @@ function privateData(data: AccountData): z.infer<typeof accountFileSchema> {
 
 function indexData(state: State): z.input<typeof indexSchema> {
   return {
-    version: 3, accounts: state.accounts.map(({ id, account }) => ({ id, account })),
+    version: 3, accounts: state.accounts.map(({ id, account, createdAt, billing }) => ({ id, account, createdAt, billing })),
     sessions: state.sessions, ocrUsage: state.ocrUsage,
     ...(state.oauth.clients.length || state.oauth.grants.length ? { oauth: state.oauth } : {}),
     ...(state.passwordResets.length ? { passwordResets: state.passwordResets } : {}),
@@ -317,6 +319,18 @@ export class FileStore {
   }
 
   account(accountId: string) { return { ...owned(this.state, accountId).account } }
+  billing(accountId: string) { return structuredClone(owned(this.state, accountId).billing) }
+  billingAccounts() {
+    return this.state.accounts.map(({ id, account, createdAt, billing }) => ({
+      id, email: 'email' in account ? account.email : null, createdAt, billing: structuredClone(billing),
+    }))
+  }
+  billingOwner(customerId: string) {
+    return this.state.accounts.find(account => account.billing?.customerId === customerId)?.id
+  }
+  setBilling(accountId: string, billing: BillingState) {
+    return this.transaction(state => { owned(state, accountId).billing = billing })
+  }
   findAccount(email: string) {
     const item = this.state.accounts.find(item => 'email' in item.account && item.account.email === email)
     return item ? { id: item.id, account: { ...item.account } } : null
@@ -535,10 +549,11 @@ export class FileStore {
     return operation
   }
 
-  register(account: z.infer<typeof emailAccountSchema>, session: StoredSession, websiteLanguage: WebsiteLanguage = 'en') {
+  register(account: z.infer<typeof emailAccountSchema>, session: StoredSession, websiteLanguage: WebsiteLanguage = 'en', startTrial = false) {
     return this.transaction(state => {
       if (state.accounts.some(item => 'email' in item.account && item.account.email === account.email)) throw new HttpError(409, 'This email is already registered. Sign in instead.')
-      state.accounts.push({ id: session.accountId, account, onboardingRequired: true, websiteLanguage, languagePreferences: initialLanguagePreferences(), words: [], attempts: [], challenges: [], wordLists: [] })
+      const created = new Date()
+      state.accounts.push({ id: session.accountId, account, createdAt: created.toISOString(), billing: startTrial ? trialBilling(created.getTime()) : undefined, onboardingRequired: true, websiteLanguage, languagePreferences: initialLanguagePreferences(), words: [], attempts: [], challenges: [], wordLists: [] })
       state.sessions.push(session)
     }, async state => {
       await ensureAccountFile(this.file, owned(state, session.accountId))

@@ -9,6 +9,7 @@ import { languageSchema } from './languages.js'
 import type { FileStore } from './store.js'
 import { challengeRecordSchema, wordInputSchema } from './words.js'
 import type { OAuthService } from './oauth.js'
+import { billingAccess } from './billing-state.js'
 
 export const mcpTokenPrefix = 'wtr_mcp_'
 export const mcpTokenSchema = z.string().regex(/^wtr_mcp_[A-Za-z0-9_-]{43}$/, 'Enter a valid MCP access token.')
@@ -180,6 +181,10 @@ export function mcpHandler(store: FileStore, origin: string, oauth: OAuthService
     }
     const account = accountFromRequest(req)
     if (!account) throw new HttpError(401, 'The connection expired or was revoked. Connect your account again.')
+    if (!billingAccess(store.billing(account.accountId)).allowed) {
+      res.status(402).json({ jsonrpc: '2.0', error: { code: -32000, message: 'A Worttrainer subscription is required to continue practicing.' }, id: null })
+      return
+    }
     const server = createWordServer(store, account.accountId, account.scopes, origin)
     const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
     res.once('close', () => { void server.close().catch(() => { console.error('MCP connection cleanup failed.') }) })
