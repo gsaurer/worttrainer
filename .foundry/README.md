@@ -1,36 +1,35 @@
 # Intent Foundry
 
-- [Project manifest](project.yaml): the deployed Worttrainer MCP endpoint,
+- [Project manifest](project.yaml): the production Worttrainer MCP endpoint,
   credential reference, and collection lookup tool allow-list.
 - [Agent instructions](intelligence/instructions.md): what the agent may read
   about the product and how to answer collection questions.
-- [Collection lookup smoke eval](evals/collection-lookup/eval.yaml): two read-only
-  scenarios. Keep the eval and case `tags.id` values unchanged when editing them.
+- Evals, one folder per scenario. Keep every `tags.id` unchanged when editing.
+  - [Collection lookup](evals/collection-lookup/eval.yaml): filters, spelling
+    search and an empty result.
+  - [Learning progress](evals/learning-progress/eval.yaml): filtered counts and
+    category rules.
+  - [Read-only boundaries](evals/read-only-boundaries/eval.yaml): change requests
+    are declined, and the word is verified unchanged.
 
-After these files are committed and available on the configured branch,
-connect `gsaurer/worttrainer` in [Intent Foundry](https://if.gsconsult.saurers.com)
-and run a standards check. That check does not need access to a Worttrainer
-account. The current Foundry worker checks repository standards; it does not
-yet execute the smoke eval.
+Connect `gsaurer/worttrainer` in [Intent Foundry](https://if.gsconsult.saurers.com)
+and run a standards check; that needs no Worttrainer account. The current Foundry
+worker checks repository standards but does not yet execute evals.
 
-## Demo setup for eval runs
+## Test account
 
-Use a dedicated Worttrainer parent account with practice access and no real
-family data. Enable German and English and seed only these words. Use confirmed
-practice results to set the categories: from Default, two consecutive mistakes
-move a word to Minus and three consecutive correct answers move it to Plus.
+Evals run against the production Worttrainer parent account
+`intent-factory@saurers.com` (practice access without expiry). Its collection is
+a fixed snapshot: 25 German and 293 English words, 36 in Plus and none in Minus.
+The expected answers depend on it, so do not practice with, import into, or
+edit this account. If the snapshot must change, update the affected evals in
+the same pull request.
 
-| Language | Word | Learning category |
-| --- | --- | --- |
-| German (`de`) | Fahrrad | Minus |
-| German (`de`) | Beamter | Default |
-| English (`en`) | because | Minus |
-| English (`en`) | beautiful | Plus |
-| English (`en`) | bear | Default |
+## MCP credential
 
-For execution, resolve `worttrainer-demo-read` to an unexpired MCP bearer token
-in the Foundry tenant secret store, never in Git. Worttrainer issues the token
-through `POST /api/mcp/token` with an authenticated same-origin session. These
-tokens expire after seven days and grant both read and write access to their
-account. The manifest lists only the collection lookup tool; this does not make
-the token itself read-only. Never use a token from a real family account.
+`worttrainer-demo-read` names an MCP bearer token for the test account. Create
+it while signed in as the test account through `POST /api/mcp/token`; tokens
+expire after seven days. Store it only in the Foundry tenant, never in Git.
+Intent Foundry has no tenant credential store yet, so add it once eval runs are
+available. The token grants read and write access; only the manifest's
+allow-list restricts the agent to the lookup tool.

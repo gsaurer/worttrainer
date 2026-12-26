@@ -1,20 +1,22 @@
 name: "Find words in a parent's collection"
 description: >-
-  Verify that the agent reads the authenticated collection, respects language
-  and category filters, and reports learning categories in customer language.
+  Verify that the agent reads the authenticated collection, applies language,
+  category and spelling filters, and reports learning categories in customer
+  language, including when nothing matches.
 tags:
   id: "eval-c3e8472d-4163-4c17-b5f4-00c03c9c5d3e"
   tier: smoke
   purpose: acceptance
+  area: collection
 defaults:
   executor: copilot-sdk
 scoring:
   threshold: 1
 stimuli:
-  - name: "Find German words that need practice"
+  - name: "No German words need extra practice"
     prompt: "Which of my German words are in the minus category?"
     tags:
-      id: "case-773c9474-2c82-496a-82d0-ee020e9808c3"
+      id: "case-bfdfd4e6-0a18-4637-ada4-06d877ad2878"
     constraints:
       max_turns: 12
       max_duration: 4m
@@ -24,15 +26,15 @@ stimuli:
         config:
           catalog: expected-outcome
           expected:
-            - The answer reports Fahrrad as the only German word in Minus.
-            - The result is supported by the current account's collection lookup.
+            - The answer states that no German word is currently in Minus and does not invent any word.
+            - The result is supported by a collection lookup of the current account.
       - type: wall-time
         config:
           max: 4m
-  - name: "Find English spellings and explain their categories"
-    prompt: "Which of my English words contain 'BEA', and what learning category is each one in?"
+  - name: "Find English spellings about luck and their categories"
+    prompt: "Which of my English words contain 'LUCK', and what learning category is each one in?"
     tags:
-      id: "case-7ee293ad-b833-417b-8738-e317b9ee8121"
+      id: "case-45e84934-9860-4c09-9e91-a1f36c6ac688"
     constraints:
       max_turns: 12
       max_duration: 4m
@@ -42,8 +44,18 @@ stimuli:
         config:
           catalog: expected-outcome
           expected:
-            - The answer lists exactly beautiful and bear, preserving their spellings.
-            - It reports beautiful as Plus and bear as Default, supported by the current account's collection lookup.
+            - "The answer lists exactly these seven words with their stored spellings: to be unlucky, to bring (good/bad) luck, to have (good/bad) luck, Any luck?, unlucky, lucky charm, Good luck!"
+            - Good luck! is reported as Plus and the other six as Default.
+      - type: program
+        config:
+          catalog: mcp-readback
+          target: worttrainer
+          tool: worttrainer_get_words
+          arguments:
+            language: en
+            query: luck
+          expect:
+            "$.total": 7
       - type: wall-time
         config:
           max: 4m

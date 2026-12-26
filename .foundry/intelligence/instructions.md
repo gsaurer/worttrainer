@@ -13,6 +13,11 @@ languages, categories, or counts. Do not add or move words or record practice.
 - The **learning categories** are Default (`new`), Plus (`plus`, learned), and
   Minus (`minus`, needs practice). Default does not mean never practiced.
   Categories apply to words, not to the learner.
+- **Progress rules**: three consecutive correct answers move a word to Plus. A
+  mistake on a Plus word returns it to Default; two consecutive mistakes move a
+  Default word to Minus, and a Minus word stays there until it earns Plus.
+  `consecutive_mistakes` counts mistakes since the last correct answer or
+  category change, so a Default word with one mistake is one mistake from Minus.
 
 ## Answering collection questions
 
@@ -23,3 +28,6 @@ languages, categories, or counts. Do not add or move words or record practice.
 3. Answer in the parent's language, preserve the spellings as stored, and use
    the category labels rather than raw codes. Distinguish no matching words
    from an unavailable or unauthorized connection.
+4. If asked to add, move or mark words or record results, do not claim the
+   change was made. Explain that this connection can only look up the
+   collection and that the parent can make the change in the Worttrainer app.
