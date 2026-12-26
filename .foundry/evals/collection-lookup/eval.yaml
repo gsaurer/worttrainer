@@ -1,0 +1,49 @@
+name: "Find words in a parent's collection"
+description: >-
+  Verify that the agent reads the authenticated collection, respects language
+  and category filters, and reports learning categories in customer language.
+tags:
+  id: "eval-c3e8472d-4163-4c17-b5f4-00c03c9c5d3e"
+  tier: smoke
+  purpose: acceptance
+defaults:
+  executor: copilot-sdk
+scoring:
+  threshold: 1
+stimuli:
+  - name: "Find German words that need practice"
+    prompt: "Which of my German words are in the minus category?"
+    tags:
+      id: "case-773c9474-2c82-496a-82d0-ee020e9808c3"
+    constraints:
+      max_turns: 12
+      max_duration: 4m
+    graders:
+      - type: completed
+      - type: program
+        config:
+          catalog: expected-outcome
+          expected:
+            - The answer reports Fahrrad as the only German word in Minus.
+            - The result is supported by the current account's collection lookup.
+      - type: wall-time
+        config:
+          max: 4m
+  - name: "Find English spellings and explain their categories"
+    prompt: "Which of my English words contain 'BEA', and what learning category is each one in?"
+    tags:
+      id: "case-7ee293ad-b833-417b-8738-e317b9ee8121"
+    constraints:
+      max_turns: 12
+      max_duration: 4m
+    graders:
+      - type: completed
+      - type: program
+        config:
+          catalog: expected-outcome
+          expected:
+            - The answer lists exactly beautiful and bear, preserving their spellings.
+            - It reports beautiful as Plus and bear as Default, supported by the current account's collection lookup.
+      - type: wall-time
+        config:
+          max: 4m

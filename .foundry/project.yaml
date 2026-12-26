@@ -1,0 +1,21 @@
+version: 1
+name: Worttrainer
+description: >-
+  Helps parents find words and check learning categories in their own Worttrainer
+  collection. Smoke evals use a dedicated account with synthetic practice data.
+owners:
+  - gsaurer
+targets:
+  - kind: mcp
+    name: worttrainer
+    url: https://words.gsconsult.saurers.com/api/mcp
+    auth:
+      type: bearer
+      credential: worttrainer-demo-read
+    allowedTools:
+      - worttrainer_get_words
+intelligence:
+  path: intelligence
+evals:
+  path: evals
+defaultRecipe: smoke
