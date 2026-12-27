@@ -1,8 +1,8 @@
 version: 2
 name: Worttrainer
 description: >-
-  Helps parents find words and check learning categories in their own Worttrainer
-  collection. Smoke evals use a dedicated account with synthetic practice data.
+  Helps parents find words and manage learning categories in their own Worttrainer
+  collection. Evals use a production test account with a known baseline.
 owners:
   - gsaurer
 plugins:
@@ -15,12 +15,16 @@ plugins:
           # password are stored in the Foundry, never in this repository.
           type: oauth
           account: worttrainer-test-account
-          scopes: [words:read]
+          scopes: [words:read, words:write]
           login:
             # The consent button is labelled in the account's website language.
             consent: ".oauth-actions .button.primary"
         allowedTools:
           - worttrainer_get_words
+          - worttrainer_add_word
+          - worttrainer_move_word
+          - worttrainer_record_mistake
+          - worttrainer_record_challenge
 intelligence:
   path: intelligence
 evals:

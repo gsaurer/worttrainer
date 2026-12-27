@@ -143,7 +143,7 @@ export const german = {
   'Use another account': 'Anderes Konto verwenden',
   'Requested permissions': 'Angefragte Berechtigungen',
   'Read your words and progress': 'Deine Wörter und Lernfortschritte lesen',
-  'Add words to your collection': 'Wörter zu deiner Sammlung hinzufügen',
+  'Change your collection and record practice': 'Deine Sammlung ändern und Übungsergebnisse speichern',
   'Only approve apps and websites you trust. You can revoke access in Settings.': 'Erlaube nur Apps und Websites Zugriff, denen du vertraust. Du kannst den Zugriff in den Einstellungen widerrufen.',
   'Connect': 'Verbinden',
   'Connecting...': 'Verbindung wird hergestellt...',

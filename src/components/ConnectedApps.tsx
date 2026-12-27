@@ -6,7 +6,7 @@ import { errorMessage } from '../lib/words'
 import { useI18n } from '../i18n/context'
 import { Brand } from './Icons'
 
-const permissionKey = (scope: OAuthScope) => scope === 'words:read' ? 'Read your words and progress' : 'Add words to your collection'
+const permissionKey = (scope: OAuthScope) => scope === 'words:read' ? 'Read your words and progress' : 'Change your collection and record practice'
 
 export function OAuthConsent({ requestId, onComplete, onSwitchAccount }: {
   requestId: string

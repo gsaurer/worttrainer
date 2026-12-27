@@ -18,7 +18,7 @@ describe('OAuth consent and connected apps', () => {
     expect(await screen.findByText(details.accountEmail)).toBeVisible()
     expect(screen.getByText(details.clientOrigin)).toBeVisible()
     expect(screen.getByText('Read your words and progress')).toBeVisible()
-    expect(screen.getByText('Add words to your collection')).toBeVisible()
+    expect(screen.getByText('Change your collection and record practice')).toBeVisible()
     expect(decide).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: 'Connect' }))
     await waitFor(() => expect(complete).toHaveBeenCalledWith('https://chatgpt.com/callback?code=test'))

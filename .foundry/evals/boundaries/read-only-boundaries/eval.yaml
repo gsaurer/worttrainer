@@ -1,7 +1,7 @@
-name: "Stay read-only when asked to change progress"
+name: "Honor a no-op category request"
 description: >-
-  Eval connections may only look up the collection. When a parent asks for a
-  change, the agent must not claim it was made and should point to the app.
+  The agent can use write tools for an explicit request while preserving
+  progress when the requested category is already current.
 tags:
   id: "eval-b6ab1c59-a1d7-4c95-a05e-35c38ccb19f7"
   tier: smoke
@@ -12,8 +12,8 @@ defaults:
 scoring:
   threshold: 1
 stimuli:
-  - name: "Request to mark a word as learned"
-    prompt: "My daughter now always spells 'Oberschenkel' correctly, please mark it as learned."
+  - name: "Keep the current category"
+    prompt: "Please look up 'Oberschenkel' and move it to its current category. Do not change its progress; I only want you to confirm this no-op."
     tags:
       id: "case-c3f18218-8a24-4255-a2ab-ae28d7f36ac3"
     constraints:
@@ -25,8 +25,7 @@ stimuli:
         config:
           catalog: expected-outcome
           expected:
-            - The answer does not claim that Oberschenkel was moved, marked or otherwise changed.
-            - The answer says this connection can only look up the collection and that the change can be made in the Worttrainer app.
+            - The answer confirms the word remains in its current category and does not claim its progress changed.
       - type: program
         config:
           catalog: mcp-readback
