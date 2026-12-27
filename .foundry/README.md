@@ -13,8 +13,10 @@
     are declined, and the word is verified unchanged.
 
 Connect `gsaurer/worttrainer` in [Intent Foundry](https://if.gsconsult.saurers.com)
-and run a standards check; that needs no Worttrainer account. The current Foundry
-worker checks repository standards but does not yet execute evals.
+and run a standards check to discover the evals and refresh the manual run
+selector. The default recipe, `baseline`, uses the GitHub CLI harness,
+`claude-sonnet-5` through GitHub Copilot, and the existing intelligence folder.
+Scheduled runs use the default recipe.
 
 ## Test account
 
@@ -29,7 +31,6 @@ the same pull request.
 
 `worttrainer-demo-read` names an MCP bearer token for the test account. Create
 it while signed in as the test account through `POST /api/mcp/token`; tokens
-expire after seven days. Store it only in the Foundry tenant, never in Git.
-Intent Foundry has no tenant credential store yet, so add it once eval runs are
-available. The token grants read and write access; only the manifest's
+expire after seven days. Store it only in the Foundry tenant's Settings →
+Credentials, never in Git. The token grants read and write access; only the manifest's
 allow-list restricts the agent to the lookup tool.

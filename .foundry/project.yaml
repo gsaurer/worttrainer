@@ -18,4 +18,15 @@ intelligence:
   path: intelligence
 evals:
   path: evals
-defaultRecipe: smoke
+evalConfigurations:
+  defaultRecipe: baseline
+  environments:
+    github: { harness: github-cli }
+  intelligence:
+    baseline: { path: intelligence }
+  recipes:
+    baseline:
+      label: Baseline
+      environment: github
+      intelligence: baseline
+      model: claude-sonnet-5
