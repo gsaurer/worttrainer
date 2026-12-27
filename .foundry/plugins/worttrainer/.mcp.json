@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "worttrainer": {
+      "type": "http",
+      "url": "https://words.gsconsult.saurers.com/api/mcp"
+    }
+  }
+}

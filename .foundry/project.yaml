@@ -1,23 +1,40 @@
-version: 1
+version: 2
 name: Worttrainer
 description: >-
   Helps parents find words and check learning categories in their own Worttrainer
   collection. Smoke evals use a dedicated account with synthetic practice data.
 owners:
   - gsaurer
-targets:
-  - kind: mcp
-    name: worttrainer
-    url: https://words.gsconsult.saurers.com/api/mcp
-    auth:
-      type: bearer
-      credential: worttrainer-demo-read
-    allowedTools:
-      - worttrainer_get_words
+plugins:
+  # Copilot/Claude plugin layout: plugin.json and .mcp.json (the Worttrainer MCP server).
+  - path: plugins/worttrainer
+    servers:
+      worttrainer:
+        auth:
+          # Signs in as the dedicated test account through Worttrainer OAuth. The username and
+          # password are stored in the Foundry, never in this repository.
+          type: oauth
+          account: worttrainer-test-account
+          scopes: [words:read]
+          login:
+            # The consent button is labelled in the account's website language.
+            consent: ".oauth-actions .button.primary"
+        allowedTools:
+          - worttrainer_get_words
 intelligence:
   path: intelligence
 evals:
   path: evals
+categories:
+  collection:
+    label: Collection lookup
+    description: Finding words by language, category and spelling.
+  progress:
+    label: Learning progress
+    description: Counts and learning-category rules.
+  boundaries:
+    label: Boundaries
+    description: Requests the read-only connection must decline.
 evalConfigurations:
   defaultRecipe: baseline
   environments:
