@@ -23,6 +23,8 @@ selector. The default recipe, `baseline`, uses the GitHub CLI harness,
 The `claude-code` recipe runs the same intelligence in native Claude Code with
 Anthropic's `sonnet` model alias. It can be selected only after the Foundry
 operator enables Claude Code.
+The `claude-web` recipe uses the same intelligence and MCP tools through the
+Claude Messages API. It approximates Claude web without logging into claude.ai.
 Scheduled runs use the default recipe.
 
 ## Test account
