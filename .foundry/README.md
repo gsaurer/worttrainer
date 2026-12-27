@@ -20,6 +20,9 @@ Connect `gsaurer/worttrainer` in [Intent Foundry](https://if.gsconsult.saurers.c
 and run a standards check to discover the evals and refresh the manual run
 selector. The default recipe, `baseline`, uses the GitHub CLI harness,
 `claude-sonnet-5` through GitHub Copilot, and the existing intelligence folder.
+The `claude-code` recipe runs the same intelligence in native Claude Code with
+Anthropic's `sonnet` model alias. It can be selected only after the Foundry
+operator enables Claude Code.
 Scheduled runs use the default recipe.
 
 ## Test account

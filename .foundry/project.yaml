@@ -39,6 +39,7 @@ evalConfigurations:
   defaultRecipe: baseline
   environments:
     github: { harness: github-cli }
+    claude: { harness: claude-cli }
   intelligence:
     baseline: { path: intelligence }
   recipes:
@@ -47,3 +48,8 @@ evalConfigurations:
       environment: github
       intelligence: baseline
       model: claude-sonnet-5
+    claude-code:
+      label: Claude Code
+      environment: claude
+      intelligence: baseline
+      model: sonnet
